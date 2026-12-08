@@ -24,10 +24,18 @@
   const THEME = 'ae-theme';
   function applyTheme(t) { if (t) document.documentElement.setAttribute('data-theme', t); else document.documentElement.removeAttribute('data-theme'); }
   applyTheme(localStorage.getItem(THEME));
-  function themeBtn(cls, label) {
-    return h('button', { class: 'themebtn ' + (cls || ''), type: 'button', 'aria-label': 'Switch between light and dark', onclick: () => {
-      const dark = (document.documentElement.getAttribute('data-theme') || (matchMedia('(prefers-color-scheme:dark)').matches ? 'dark' : 'light')) === 'dark';
-      const t = dark ? 'light' : 'dark'; localStorage.setItem(THEME, t); applyTheme(t); } }, icon('theme'), label || '');
+  const effectiveTheme = () => document.documentElement.getAttribute('data-theme') || (matchMedia('(prefers-color-scheme:dark)').matches ? 'dark' : 'light');
+  // No saved choice means "follow the system"; clicking saves an explicit light or dark.
+  function makeThemeBtn() {
+    const btn = h('button', { class: 'themebtn themefloat', type: 'button', id: 'theme' });
+    const sync = () => {
+      const dark = effectiveTheme() === 'dark';
+      btn.setAttribute('aria-label', dark ? 'Switch to light mode' : 'Switch to dark mode'); btn.title = btn.getAttribute('aria-label');
+      btn.replaceChildren(icon(dark ? 'sun' : 'moon'));
+    };
+    btn.addEventListener('click', () => { const t = effectiveTheme() === 'dark' ? 'light' : 'dark'; localStorage.setItem(THEME, t); applyTheme(t); sync(); });
+    matchMedia('(prefers-color-scheme:dark)').addEventListener('change', sync);
+    sync(); return btn;
   }
   const SVGNS = 'http://www.w3.org/2000/svg';
   // Icons come from the sprite in index.html; built with createElementNS so no markup strings are parsed.
@@ -61,10 +69,10 @@
 
   // ---- layout ----
   function build() {
-    $('#app').replaceChildren(h('div', { class: 'app', id: 'shell' },
+    $('#app').replaceChildren(makeThemeBtn(), h('div', { class: 'app', id: 'shell' },
       h('nav', { class: 'rail', 'aria-label': 'Main' },
         h('div', { class: 'brand' }, icon('mail'), 'Auto Emailer'),
-        navBtn('activity', 'act', 'Activity'), navBtn('forms', 'form', 'Forms'), themeBtn('', 'Light / dark'),
+        navBtn('activity', 'act', 'Activity'), navBtn('forms', 'form', 'Forms'), 
         h('div', { class: 'status', id: 'status' })),
       h('main', {},
         h('div', { id: 'banner' }),
@@ -128,7 +136,7 @@
       h('li', { class: i === wz.step ? 'on' : i < wz.step ? 'done' : '', 'aria-current': i === wz.step ? 'step' : null }, h('b', {}, i < wz.step ? icon('ok') : String(i + 1)), h('span', {}, t))));
     const panels = [stepConnect, stepForm, stepWrite, stepTest];
     $('#setup').replaceChildren(
-      h('div', { class: 'head solo' }, h('div', {}, h('h1', { id: 'h-setup' }, 'Set up your first auto-reply'), h('p', { class: 'mut' }, 'Four short steps. Your responses and emails stay on this computer.')), themeBtn()),
+      h('div', { class: 'head solo' }, h('div', {}, h('h1', { id: 'h-setup' }, 'Set up your first auto-reply'), h('p', { class: 'mut' }, 'Four short steps. Your responses and emails stay on this computer.'))),
       h('div', { class: 'wiz' }, steps, h('div', { class: 'panel' }, panels[wz.step]())));
   }
 
@@ -310,24 +318,48 @@
 
   // ---- activity ----
   const SI = { sent: 'ok', failed: 'bad', skipped: 'skip', pending: 'clock', sending: 'clock' };
+  const startOfToday = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime() / 1000; };
+  // A cell that starts with = + - @ would run as a formula in Excel, so it gets a leading apostrophe.
+  const csvCell = (v) => { let t = String(v ?? ''); if (/^[=+\-@\t\r]/.test(t)) t = "'" + t; return '"' + t.replace(/"/g, '""') + '"'; };
+  function exportCsv() {
+    const head = ['Time', 'Form', 'Sent to', 'Email subject', 'Status', 'Note'];
+    const lines = [head.map(csvCell).join(',')].concat(sends.map((r) =>
+      [r.updatedAt ? new Date(r.updatedAt * 1000).toISOString() : '', r.form, r.to, r.subject, r.status, r.error].map(csvCell).join(',')));
+    const url = URL.createObjectURL(new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' }));
+    const a = h('a', { href: url, download: 'activity.csv' }); document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast('Saved activity.csv to your Downloads folder');
+  }
+
   function renderActivity() {
     const a = $('#activity'); if (!S.connected) return;
-    const count = (k) => sends.filter((r) => r.status === k).length;
+    const t0 = startOfToday();
+    const today = (k) => sends.filter((r) => r.status === k && r.updatedAt >= t0).length;
+    const queued = sends.some((r) => r.status === 'pending' || r.status === 'sending');
+    const kinds = ['all', 'sent', 'failed', 'skipped'].concat(queued ? ['pending'] : []);
+    if (!kinds.includes(filter)) filter = 'all';
     const tabs = h('div', { class: 'tabs', role: 'tablist', 'aria-label': 'Filter by status' },
-      ['all', 'sent', 'failed', 'skipped', 'pending'].map((k) => h('button', { class: 'tab', role: 'tab', 'aria-selected': String(filter === k), onclick: () => { filter = k; renderActivity(); } }, k[0].toUpperCase() + k.slice(1))));
-    const rows = sends.filter((r) => filter === 'all' || r.status === filter);
+      kinds.map((k) => h('button', { class: 'tab', role: 'tab', 'aria-selected': String(filter === k), onclick: () => { filter = k; renderActivity(); } }, k[0].toUpperCase() + k.slice(1))));
+    const rows = sends.filter((r) => filter === 'all' || r.status === filter || (filter === 'pending' && r.status === 'sending'));
     const body = rows.map((r) => h('tr', {},
-      h('td', { class: 't' }, fmt(r.updatedAt)), h('td', {}, r.to || '—'), h('td', {}, r.subject || '—'),
+      h('td', { class: 't' }, fmt(r.updatedAt)),
+      h('td', {}, r.to || h('span', { class: 'mut' }, '(no email given)')),
+      h('td', {}, r.subject || h('span', { class: 'mut' }, 'None')),
       h('td', {}, h('span', { class: 'pill s-' + r.status }, icon(SI[r.status] || 'clock'), r.status[0].toUpperCase() + r.status.slice(1)), r.error ? h('span', { class: 'why' }, r.error) : null),
-      h('td', {}, r.status === 'failed' ? h('button', { class: 'btn sm', onclick: (e) => busy(e.target, 'Queuing…', async () => { await api('/api/sends/' + r.id + '/resend', { method: 'POST' }); toast('Queued to send again'); await refresh(); }) }, 'Resend') : null)));
+      h('td', {}, r.status === 'failed' ? h('button', { class: 'btn sm', onclick: (e) => busy(e.target, 'Sending…', async () => { await api('/api/sends/' + r.id + '/resend', { method: 'POST' }); toast('Queued to send again'); await refresh(); }) }, 'Resend') : null)));
     const pct = S.dailyLimit ? Math.min(100, Math.round(S.dailySent * 100 / S.dailyLimit)) : 0;
     const fill = h('i', {}); fill.style.width = pct + '%';
-    const bar = h('div', { class: 'bar', role: 'progressbar', 'aria-valuenow': String(S.dailySent), 'aria-valuemax': String(S.dailyLimit), 'aria-label': 'Emails sent today' }, fill);
+    const bar = h('div', { class: 'bar', role: 'progressbar', 'aria-valuenow': String(S.dailySent), 'aria-valuemin': '0', 'aria-valuemax': String(S.dailyLimit), 'aria-label': 'Emails sent today' }, fill);
+    const names = S.forms.map((f) => f.title);
+    const sub = names.length === 1 ? 'Every reply this app has sent for ' + names[0] + ', newest first.' : 'Every reply this app has sent, newest first.';
     a.replaceChildren(
-      h('div', { class: 'head' }, h('div', {}, h('h1', { id: 'h-act' }, 'Activity'), h('p', { class: 'mut' }, 'Every reply this app has sent, newest first.')),
-        h('button', { class: 'btn', onclick: (e) => busy(e.target, 'Checking…', async () => { await api('/api/poll', { method: 'POST' }); await new Promise((r) => setTimeout(r, 1500)); await refresh(); }) }, 'Check for new responses now')),
+      h('div', { class: 'head' }, h('div', {}, h('h1', { id: 'h-act' }, 'Activity'), h('p', { class: 'mut' }, sub)),
+        h('div', { class: 'row' },
+          h('button', { class: 'btn', onclick: startWizard }, 'Add a form'),
+          h('button', { class: 'btn', onclick: exportCsv }, 'Export CSV'),
+          h('button', { class: 'btn', onclick: (e) => busy(e.target, 'Checking…', async () => { await api('/api/poll', { method: 'POST' }); await new Promise((r) => setTimeout(r, 1500)); await refresh(); }) }, 'Check now'))),
       h('div', { class: 'sum' },
-        h('p', {}, h('b', {}, S.dailySent), ' sent today, ', h('b', {}, count('failed')), ' failed, ', h('b', {}, count('skipped')), ' skipped'),
+        h('p', {}, h('b', {}, S.dailySent), ' sent today, ', h('b', {}, today('failed')), ' failed, ', h('b', {}, today('skipped')), ' skipped'),
         h('div', { class: 'meter' }, h('div', { class: 'top' }, h('span', {}, 'Daily sending limit'), h('span', {}, S.dailySent + ' of ' + S.dailyLimit)), bar)),
       tabs,
       h('div', { class: 'panel flush' }, rows.length

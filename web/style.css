@@ -19,7 +19,7 @@ p{margin:0}.mut{color:var(--mut)}
 .ic{width:19px;height:19px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .status{margin-top:auto;padding:12px;border-radius:10px;background:var(--bg);border:1px solid var(--line);font-size:14px;display:grid;gap:4px}
 .status .acct{overflow-wrap:anywhere}
-main{padding:36px clamp(18px,4vw,52px) 60px;max-width:1040px;width:100%}
+main{padding:60px clamp(18px,4vw,52px) 60px;max-width:1040px;width:100%}
 .head{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;flex-wrap:wrap;margin-bottom:22px}
 .head p{margin-top:6px;max-width:60ch}
 .stack{display:grid;gap:24px}
@@ -80,7 +80,7 @@ td.t{font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--mut)}
 @media (max-width:860px){
 .app{grid-template-columns:1fr}
 .rail{position:static;height:auto;flex-direction:row;flex-wrap:wrap;align-items:center;padding:12px}
-.brand{padding:0 10px 0 4px}.status{margin:0 0 0 auto;padding:8px 12px}.status .acct{display:none}
+.rail{padding-right:70px}.brand{padding:0 10px 0 4px}.status{margin:0 0 0 auto;padding:8px 12px}.status .acct{display:none}
 }
 .sprite{position:absolute}
 
@@ -100,8 +100,7 @@ td.t{font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--mut)}
 .stack1{display:grid;gap:12px;align-content:start}
 .pvl{font-size:13px;margin-bottom:6px}
 .mail mark{background:var(--warn-t);color:var(--warn);border-radius:3px;padding:0 2px}
-.themebtn{all:unset;box-sizing:border-box;min-height:44px;display:flex;align-items:center;gap:11px;padding:10px;border-radius:8px;cursor:pointer;color:var(--rail-ink);font-weight:500}
-.themebtn:hover{background:var(--ac-t)}.themebtn:focus-visible{outline:2px solid var(--ac)}
-.themefloat{position:fixed;top:12px;right:14px}
-.app.first .themefloat{display:flex}
+.themebtn{all:unset;box-sizing:border-box;width:44px;height:44px;display:grid;place-items:center;border-radius:10px;cursor:pointer;color:var(--mut);border:1px solid var(--line);background:var(--sf)}
+.themebtn:hover{background:var(--ac-t);color:var(--ink)}.themebtn:focus-visible{outline:2px solid var(--ac);outline-offset:2px}
+.themefloat{position:fixed;top:12px;right:16px;z-index:5}
 @media (max-width:860px){.wiz{grid-template-columns:1fr}.steps{grid-auto-flow:column;overflow-x:auto}.steps li span{display:none}.steps li.on span{display:inline}.two{grid-template-columns:1fr}}
