@@ -133,3 +133,18 @@ What keeps this safe:
 - Network calls go only to the approved domains, over HTTPS, never to this computer or private addresses.
 - Nothing runs until you read the code and approve it. Approval is tied to the code's SHA-256 fingerprint, so any edit removes it.
 - A plugin can still use up memory, and you are trusting whatever code you approve to see the answers you gave it permission to read.
+
+## PDF attachment from a Google Slides template (optional)
+
+On a form's panel, turn on "PDF attachment" and paste the link to a Google Slides presentation. Put placeholders such as `{{Name}}` (a question's title, in double braces) where answers should appear. For each reply the app:
+
+1. copies your template in Google Drive (the original is never changed),
+2. fills the copy with that person's answers,
+3. exports the copy as a PDF and attaches it to the email,
+4. deletes the copy, even if something failed.
+
+An email that should carry a PDF is never sent without it. If the PDF cannot be made, the email is retried or marked failed with the reason.
+
+Setup: in the Google Cloud console also enable the **Google Drive API** and **Google Slides API**, and add the scope `.../auth/drive` to the consent screen. The app asks for this scope only when someone clicks "Allow Google Drive access", so people who never use PDFs are never asked. It is a restricted scope: in Testing mode (up to 100 test users) it needs no review, but publishing the app publicly requires Google's security review.
+
+Placeholders must match question titles exactly (capitals do not matter). Unanswered questions are replaced with nothing. Answers are cut at 2,000 characters and the PDF may not exceed 15 MB.

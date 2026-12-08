@@ -39,6 +39,7 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /api/status", s.status)
 	mux.HandleFunc("POST /api/auth/start", s.authStart)
+	mux.HandleFunc("POST /api/auth/drive", s.authDrive)
 	mux.HandleFunc("POST /api/auth/disconnect", s.authDisconnect)
 	mux.HandleFunc("POST /api/pause", s.pause)
 	mux.HandleFunc("PUT /api/developer", s.setDeveloper)
@@ -49,6 +50,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/forms/{id}", s.deleteForm)
 	mux.HandleFunc("POST /api/forms/{id}/test", s.testSend)
 	mux.HandleFunc("PUT /api/forms/{id}/rules", s.setRules)
+	mux.HandleFunc("PUT /api/forms/{id}/pdf", s.setPDF)
 
 	mux.HandleFunc("GET /api/health", s.health)
 	mux.HandleFunc("PUT /api/health/settings", s.healthSettings)
@@ -123,17 +125,18 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	y, m, d := now.Date()
 	sent, _ := s.Store.SentSince(time.Date(y, m, d, 0, 0, 0, 0, now.Location()).Unix())
 	writeJSON(w, 200, map[string]any{
-		"configured":  s.Auth.Configured(),
-		"connected":   s.Sess.Connected(),
-		"email":       s.Sess.Email(),
-		"needsReauth": s.Sess.NeedsReauth(),
-		"paused":      s.Store.Setting("paused") == "1",
-		"dailySent":   sent,
-		"dailyLimit":  s.Worker.DailyLimit(),
-		"forms":       dtos,
-		"problems":    s.Store.OpenProblems(),
-		"developer":   s.Store.Setting("developer") == "1",
-		"pluginCount": s.pluginCount(),
+		"configured":   s.Auth.Configured(),
+		"connected":    s.Sess.Connected(),
+		"email":        s.Sess.Email(),
+		"needsReauth":  s.Sess.NeedsReauth(),
+		"paused":       s.Store.Setting("paused") == "1",
+		"dailySent":    sent,
+		"dailyLimit":   s.Worker.DailyLimit(),
+		"forms":        dtos,
+		"problems":     s.Store.OpenProblems(),
+		"developer":    s.Store.Setting("developer") == "1",
+		"driveGranted": s.Store.Setting("drive_granted") == "1",
+		"pluginCount":  s.pluginCount(),
 	})
 }
 
@@ -215,6 +218,11 @@ func (s *Server) oauthCallback(w http.ResponseWriter, r *http.Request) {
 		page(w, 500, "Could not save sign-in", "Your computer’s password vault refused to store the sign-in, so it was not saved.")
 		return
 	}
+	driveFlag := "0"
+	if google.HasScope(tok, google.ScopeDrive) {
+		driveFlag = "1"
+	}
+	_ = s.Store.SetSetting("drive_granted", driveFlag)
 	if err := s.Store.SetAccount(email); err != nil {
 		page(w, 500, "Could not save sign-in", "The database refused to save the account.")
 		return
@@ -236,6 +244,7 @@ func (s *Server) authDisconnect(w http.ResponseWriter, r *http.Request) {
 		_ = vault.Delete(email)
 	}
 	_ = s.Store.ClearAccount()
+	_ = s.Store.SetSetting("drive_granted", "0")
 	s.Sess.Clear()
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
@@ -396,18 +405,30 @@ func (s *Server) testSend(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, skip)
 		return
 	}
-	raw, err := engine.BuildMIME(p.Msg)
-	if err != nil {
-		writeErr(w, 400, "Could not build the email: "+err.Error())
-		return
-	}
 	hc, err := s.Sess.Client()
 	if err != nil {
 		writeErr(w, 409, google.Friendly(err))
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 	defer cancel()
+	if f.PDF.Enabled && f.PDF.SlidesID != "" {
+		sample := map[string]string{}
+		for _, q := range f.Questions {
+			sample[q.ID] = "[" + q.Title + "]"
+		}
+		att, perr := engine.MakePDFAttachment(ctx, hc, f.PDF, f.Questions, sample)
+		if perr != nil {
+			writeErr(w, 502, google.FriendlyPDF(perr))
+			return
+		}
+		p.Msg.Attach = append(p.Msg.Attach, att)
+	}
+	raw, err := engine.BuildMIME(p.Msg)
+	if err != nil {
+		writeErr(w, 400, "Could not build the email: "+err.Error())
+		return
+	}
 	if _, err := google.SendRaw(ctx, hc, raw); err != nil {
 		if google.KindOf(err) == google.Reauth {
 			s.Sess.FlagReauth()
@@ -798,4 +819,94 @@ func (s *Server) setDeveloper(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]bool{"developer": in.Enabled})
+}
+
+// ---- PDF attachment from a Google Slides template ----
+
+// authDrive starts a sign-in that also asks for Drive access. It is separate so people who never use PDF
+// attachments are never asked for it.
+func (s *Server) authDrive(w http.ResponseWriter, r *http.Request) {
+	if !s.Auth.Configured() {
+		writeErr(w, 400, "This build has no Google credentials. See the README, step 2.")
+		return
+	}
+	writeJSON(w, 200, map[string]string{"url": s.Auth.Start(google.ScopeDrive)})
+}
+
+func (s *Server) setPDF(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r)
+	if !ok {
+		writeErr(w, 400, "Bad form id.")
+		return
+	}
+	var in struct {
+		Link     string `json:"link"`
+		Filename string `json:"filename"`
+		Enabled  bool   `json:"enabled"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	f, err := s.Store.Form(id)
+	if err != nil {
+		writeErr(w, 404, "Form not found.")
+		return
+	}
+	if !in.Enabled && strings.TrimSpace(in.Link) == "" {
+		if err := s.Store.SetPDF(id, store.FormPDF{SlidesID: f.PDF.SlidesID, Filename: f.PDF.Filename}); err != nil {
+			writeErr(w, 500, "Could not save that.")
+			return
+		}
+		pdf, _ := s.Store.PDF(id)
+		writeJSON(w, 200, pdf)
+		return
+	}
+	if s.Store.Setting("drive_granted") != "1" {
+		writeErr(w, 409, "Allow Google Drive access first. It lets the app copy your template to fill it in.")
+		return
+	}
+	sid, err := google.ParseSlidesID(in.Link)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	in.Filename = strings.TrimSpace(in.Filename)
+	if in.Filename == "" || len(in.Filename) > 100 {
+		writeErr(w, 400, "Type a file name for the PDF, for example Certificate - {{Name}}.")
+		return
+	}
+	titles := map[string]bool{}
+	for _, q := range f.Questions {
+		titles[strings.ToLower(q.Title)] = true
+	}
+	for _, t := range engine.Tokens(in.Filename) {
+		if !titles[strings.ToLower(t)] {
+			writeErr(w, 400, "{{"+t+"}} in the file name does not match a question on the form.")
+			return
+		}
+	}
+	hc, err := s.Sess.Client()
+	if err != nil {
+		writeErr(w, 409, google.Friendly(err))
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	if _, err := google.CheckTemplate(ctx, hc, sid); err != nil {
+		if google.KindOf(err) == google.Reauth {
+			s.Sess.FlagReauth()
+		}
+		if strings.HasPrefix(err.Error(), "That file") {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		writeErr(w, 502, google.FriendlyPDF(err))
+		return
+	}
+	p := store.FormPDF{SlidesID: sid, Filename: in.Filename, Enabled: in.Enabled}
+	if err := s.Store.SetPDF(id, p); err != nil {
+		writeErr(w, 500, "Could not save that.")
+		return
+	}
+	writeJSON(w, 200, p)
 }

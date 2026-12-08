@@ -221,3 +221,31 @@ func TestHealthNeedsConsecutiveFailuresAndRecovers(t *testing.T) {
 		t.Fatal("unknown check must be rejected")
 	}
 }
+
+func TestPDFSettingRoundTripAndCascade(t *testing.T) {
+	s := newStore(t)
+	f := addForm(t, s)
+	if p, err := s.PDF(f.ID); err != nil || p.Enabled || p.SlidesID != "" {
+		t.Fatalf("default must be off: %+v %v", p, err)
+	}
+	want := FormPDF{SlidesID: "abc", Filename: "Cert {{Name}}", Enabled: true}
+	if err := s.SetPDF(f.ID, want); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.PDF(f.ID); got != want {
+		t.Fatalf("got %+v", got)
+	}
+	got, _ := s.Form(f.ID)
+	if got.PDF != want {
+		t.Fatalf("Form must carry the pdf setting: %+v", got.PDF)
+	}
+	if err := s.SetPDF(999, want); err != ErrNotFound {
+		t.Fatalf("want ErrNotFound, got %v", err)
+	}
+	_ = s.DeleteForm(f.ID)
+	var n int
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM form_pdf`).Scan(&n)
+	if n != 0 {
+		t.Fatal("pdf settings must go with the form")
+	}
+}

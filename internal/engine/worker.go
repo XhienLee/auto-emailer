@@ -110,14 +110,24 @@ func (w *Worker) process(ctx context.Context, id int64) {
 		return
 	}
 
-	raw, err := BuildMIME(p.Msg)
-	if err != nil {
-		_ = w.Store.MarkFailed(id, "Could not build the email: "+err.Error(), p.To, p.Subject)
-		return
-	}
 	hc, err := w.Sess.Client()
 	if err != nil {
 		_ = w.Store.Requeue(id, now.Add(10*time.Minute).Unix(), google.Friendly(err), true)
+		return
+	}
+	if job.PDF.Enabled && job.PDF.SlidesID != "" {
+		pctx, cancelPDF := context.WithTimeout(ctx, 60*time.Second)
+		att, perr := MakePDFAttachment(pctx, hc, job.PDF, job.Questions, job.Answers)
+		cancelPDF()
+		if perr != nil {
+			w.pdfFailed(job, perr, p, now)
+			return
+		}
+		p.Msg.Attach = append(p.Msg.Attach, att)
+	}
+	raw, err := BuildMIME(p.Msg)
+	if err != nil {
+		_ = w.Store.MarkFailed(id, "Could not build the email: "+err.Error(), p.To, p.Subject)
 		return
 	}
 
@@ -154,6 +164,26 @@ func (w *Worker) sendFailed(job *store.Job, err error, p Prepared, now time.Time
 		_ = w.Store.Requeue(job.SendID, now.Add(Backoff(job.Attempts)).Unix(), msg, false)
 	}
 	w.Log.Warn("send failed", "send", job.SendID, "kind", google.KindOf(err))
+}
+
+// pdfFailed handles a failure while making the PDF. An email that should carry a PDF is never sent without it.
+func (w *Worker) pdfFailed(job *store.Job, err error, p Prepared, now time.Time) {
+	msg := google.FriendlyPDF(err)
+	switch google.KindOf(err) {
+	case google.Reauth:
+		w.Sess.FlagReauth()
+		w.Mon.Report(store.CheckSignin, false, msg)
+		_ = w.Store.Requeue(job.SendID, now.Add(10*time.Minute).Unix(), msg, true)
+	case google.Permanent:
+		_ = w.Store.MarkFailed(job.SendID, msg, p.To, p.Subject)
+	default:
+		if job.Attempts >= MaxAttempts {
+			_ = w.Store.MarkFailed(job.SendID, fmt.Sprintf("Gave up after %d tries. %s", job.Attempts, msg), p.To, p.Subject)
+			return
+		}
+		_ = w.Store.Requeue(job.SendID, now.Add(Backoff(job.Attempts)).Unix(), msg, false)
+	}
+	w.Log.Warn("pdf failed", "send", job.SendID, "kind", google.KindOf(err))
 }
 
 // saveEML keeps a copy of every sent email at sent/YYYY-MM/<id>.eml. The file name is made from numbers only.

@@ -2,6 +2,7 @@ package google
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -138,5 +139,87 @@ func TestSendRawReturnsID(t *testing.T) {
 	id, err := SendRaw(context.Background(), srv.Client(), []byte("raw"))
 	if err != nil || id != "msg123" {
 		t.Fatalf("id=%q err=%v", id, err)
+	}
+}
+
+func TestParseSlidesID(t *testing.T) {
+	id := "1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"
+	for _, in := range []string{
+		"https://docs.google.com/presentation/d/" + id + "/edit#slide=id.p",
+		"  https://docs.google.com/presentation/d/" + id + "/edit?usp=sharing ", id,
+	} {
+		if got, err := ParseSlidesID(in); err != nil || got != id {
+			t.Errorf("%q -> %q %v", in, got, err)
+		}
+	}
+	for _, bad := range []string{"", "hello", "https://docs.google.com/document/d/" + id + "/edit", "short"} {
+		if _, err := ParseSlidesID(bad); err == nil {
+			t.Errorf("%q should be rejected", bad)
+		}
+	}
+}
+
+func fakeDrive(t *testing.T, failExport bool) (deleted *bool, replaced *[]string) {
+	t.Helper()
+	d, rep := false, []string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/copy"):
+			w.Write([]byte(`{"id":"copy123"}`))
+		case r.Method == "POST" && strings.HasSuffix(r.URL.Path, ":batchUpdate"):
+			var in struct {
+				Requests []struct {
+					R struct {
+						C struct{ Text string } `json:"containsText"`
+						T string                `json:"replaceText"`
+					} `json:"replaceAllText"`
+				}
+			}
+			_ = json.NewDecoder(r.Body).Decode(&in)
+			for _, q := range in.Requests {
+				rep = append(rep, q.R.C.Text+"="+q.R.T)
+			}
+			w.Write([]byte(`{}`))
+		case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/export"):
+			if failExport {
+				http.Error(w, "boom", 500)
+				return
+			}
+			w.Write([]byte("%PDF-1.4 fake"))
+		case r.Method == "DELETE":
+			d = true
+			w.WriteHeader(204)
+		default:
+			http.Error(w, "unexpected "+r.Method+" "+r.URL.Path, 404)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	od, os := driveBase, slidesBase
+	driveBase, slidesBase = srv.URL+"/drive", srv.URL+"/slides"
+	t.Cleanup(func() { driveBase, slidesBase = od, os })
+	return &d, &rep
+}
+
+func TestMakePDFCopiesFillsExportsAndDeletes(t *testing.T) {
+	deleted, replaced := fakeDrive(t, false)
+	pdf, err := MakePDF(context.Background(), http.DefaultClient, "tpl", map[string]string{"{{Name}}": "Jon", "{{Name 2}}": "X"})
+	if err != nil || !strings.HasPrefix(string(pdf), "%PDF") {
+		t.Fatalf("pdf=%q err=%v", pdf, err)
+	}
+	if !*deleted {
+		t.Fatal("the temporary copy must be deleted")
+	}
+	if len(*replaced) != 2 || (*replaced)[0] != "{{Name 2}}=X" {
+		t.Fatalf("longest placeholder must go first: %v", *replaced)
+	}
+}
+
+func TestMakePDFStillDeletesTheCopyWhenExportFails(t *testing.T) {
+	deleted, _ := fakeDrive(t, true)
+	if _, err := MakePDF(context.Background(), http.DefaultClient, "tpl", nil); err == nil || KindOf(err) != Temporary {
+		t.Fatalf("want a temporary error, got %v", err)
+	}
+	if !*deleted {
+		t.Fatal("the copy must be deleted even when export fails")
 	}
 }

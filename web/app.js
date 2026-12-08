@@ -250,7 +250,7 @@
 
   function renderForms() {
     const box = $('#forms'); if (!S.connected) return;
-    const key = JSON.stringify([S.developer, S.pluginCount, S.forms.map((f) => [f.id, f.recipientQuestionId, f.paused, f.subject, f.body])]);
+    const key = JSON.stringify([S.developer, S.pluginCount, S.driveGranted, S.forms.map((f) => [f.id, f.recipientQuestionId, f.paused, f.subject, f.body, f.pdf])]);
     if (key === formsKey) return; // do not rebuild while someone is typing
     formsKey = key;
     box.replaceChildren(
@@ -290,6 +290,40 @@
       h('h2', {}, S.forms.length ? 'Add another form' : 'Add your first form'),
       h('label', { class: 'f' }, 'Link to your Google Form', h('span', { class: 'help', id: 'link-help' }, 'Open the form for editing and copy the address from the browser. It contains /edit.'), input),
       err, h('div', { class: 'row' }, btn));
+  }
+
+
+  // ---- PDF attachment (from a Google Slides template) ----
+  async function allowDrive() {
+    try { const r = await api('/api/auth/drive', { method: 'POST' }); window.open(r.url, '_blank', 'noopener'); toast('Finish allowing access in the new tab.'); }
+    catch (e) { toast(e.message); }
+  }
+
+  function pdfSection(f) {
+    const p = f.pdf || {};
+    const head = [h('h3', {}, 'PDF attachment'),
+      h('p', { class: 'mut' }, 'Optional. Design a page in Google Slides, write {{Name}}-style placeholders where answers should go (use your question titles), and each reply carries a PDF made from it. Your original slides are never changed.')];
+    if (!S.driveGranted) {
+      return h('div', { class: 'pdfbox' }, ...head,
+        h('p', { class: 'mut' }, 'To fill in your slides, Auto Emailer needs your permission to copy a file in Google Drive, fill in the copy and delete it afterwards. It only touches the template you name here. This asks Google for more access than the rest of the app.'),
+        h('div', {}, h('button', { class: 'btn', type: 'button', onclick: allowDrive }, 'Allow Google Drive access')));
+    }
+    const on = h('input', { type: 'checkbox', role: 'switch', checked: !!p.enabled });
+    const link = h('input', { type: 'text', autocomplete: 'off', placeholder: 'https://docs.google.com/presentation/d/…/edit', value: p.slidesId ? 'https://docs.google.com/presentation/d/' + p.slidesId + '/edit' : '', 'aria-label': 'Link to your Google Slides template' });
+    const name = h('input', { type: 'text', maxlength: '100', value: p.filename || 'Your document', 'aria-label': 'PDF file name' });
+    const err = h('p', { class: 'err', role: 'alert', hidden: true });
+    const save = h('button', { class: 'btn', type: 'button' }, 'Save PDF settings');
+    save.addEventListener('click', () => busy(save, 'Checking your slides…', async () => {
+      err.hidden = true; link.removeAttribute('aria-invalid');
+      try { await api('/api/forms/' + f.id + '/pdf', { method: 'PUT', body: { link: link.value, filename: name.value, enabled: on.checked } }); formsKey = ''; await refresh(); toast(on.checked ? 'PDF attachment is on' : 'PDF attachment is off'); }
+      catch (e) { err.textContent = e.message; err.hidden = false; link.setAttribute('aria-invalid', 'true'); }
+    }));
+    return h('div', { class: 'pdfbox' }, ...head,
+      h('label', { class: 'sw' }, 'Attach a PDF to each reply', on),
+      h('label', { class: 'f' }, 'Link to your Google Slides template', h('span', { class: 'help' }, 'Open the slides and copy the address from the browser.'), link),
+      h('label', { class: 'f' }, 'PDF file name', h('span', { class: 'help' }, 'You can use answers, for example Certificate - {{Name}}. “.pdf” is added for you.'), name),
+      err, h('div', {}, save),
+      h('p', { class: 'mut' }, 'Use “Send test to me” to see a real PDF. While it is made, a temporary copy appears in your Drive for a few seconds and is then deleted.'));
   }
 
   function formPanel(f) {
@@ -338,6 +372,7 @@
       h('div', { class: 'chips' }, h('span', { class: 'mut' }, 'Insert an answer:'), chips),
       err,
       h('div', {}, h('h3', {}, 'Preview'), preview),
+      pdfSection(f),
       h('div', { class: 'row' }, save, test, del));
   }
 
