@@ -147,3 +147,16 @@ textarea.code{width:100%;min-height:150px;max-height:none;resize:vertical;white-
 .pwide{max-width:none;margin-bottom:16px}
 .pnote{margin-bottom:16px;max-width:66ch}.mt20{margin-top:20px}.mt6{margin-top:6px}.mb6{margin-bottom:6px}.small{margin-top:8px;font-size:14px}
 .warnbox{border:1px solid var(--warn);background:var(--warn-t);color:var(--ink);border-radius:10px;padding:14px;display:grid;gap:10px}.warnbox b{color:var(--warn)}
+
+/* pdf template */
+.pdfbox{display:grid;gap:12px;border-top:1px solid var(--line);padding-top:16px}
+.paper{--pc:#4338CA;background:#fff;color:#16181F;border:1px solid var(--line);border-radius:6px;padding:0 18px 18px;min-height:280px;box-shadow:var(--sh);overflow:hidden;display:grid;align-content:start;gap:8px}
+.paper .pbar{height:6px;background:var(--pc);margin:0 -18px 10px}
+.paper .plogo{max-height:46px;max-width:140px;justify-self:start}
+.paper .ptitle{font:700 20px/1.2 "Bricolage Grotesque",sans-serif;color:var(--pc);overflow-wrap:anywhere}
+.paper .pbody{white-space:pre-wrap;font-size:13px;line-height:1.55;overflow-wrap:anywhere}
+.paper .pfoot{margin-top:10px;padding-top:6px;border-top:1px solid #DDE0E8;color:#555C6B;font-size:11px;overflow-wrap:anywhere}
+.swatches{display:flex;gap:8px;flex-wrap:wrap}
+.swatch{width:44px;height:44px;border-radius:50%;border:2px solid var(--line);background:var(--sw);cursor:pointer;padding:0}
+.swatch[aria-pressed=true]{outline:3px solid var(--ink);outline-offset:2px}
+.swatch:focus-visible{outline:3px solid var(--ac);outline-offset:2px}

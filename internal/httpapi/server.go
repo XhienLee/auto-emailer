@@ -1,7 +1,9 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +11,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -49,6 +52,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/forms/{id}", s.deleteForm)
 	mux.HandleFunc("POST /api/forms/{id}/test", s.testSend)
 	mux.HandleFunc("PUT /api/forms/{id}/rules", s.setRules)
+	mux.HandleFunc("PUT /api/forms/{id}/pdf", s.setPDFDoc)
+	mux.HandleFunc("GET /api/forms/{id}/pdf/logo", s.pdfLogo)
 
 	mux.HandleFunc("GET /api/health", s.health)
 	mux.HandleFunc("PUT /api/health/settings", s.healthSettings)
@@ -133,6 +138,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		"forms":       dtos,
 		"problems":    s.Store.OpenProblems(),
 		"developer":   s.Store.Setting("developer") == "1",
+		"pdfBrowser":  browserName(),
 		"pluginCount": s.pluginCount(),
 	})
 }
@@ -396,18 +402,30 @@ func (s *Server) testSend(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, skip)
 		return
 	}
-	raw, err := engine.BuildMIME(p.Msg)
-	if err != nil {
-		writeErr(w, 400, "Could not build the email: "+err.Error())
-		return
-	}
 	hc, err := s.Sess.Client()
 	if err != nil {
 		writeErr(w, 409, google.Friendly(err))
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 	defer cancel()
+	if f.PDFDoc.Enabled {
+		sample := map[string]string{}
+		for _, q := range f.Questions {
+			sample[q.ID] = "[" + q.Title + "]"
+		}
+		att, perr := engine.MakeBrowserPDF(ctx, f.PDFDoc, f.Questions, sample)
+		if perr != nil {
+			writeErr(w, 502, engine.FriendlyPDF(perr))
+			return
+		}
+		p.Msg.Attach = append(p.Msg.Attach, att)
+	}
+	raw, err := engine.BuildMIME(p.Msg)
+	if err != nil {
+		writeErr(w, 400, "Could not build the email: "+err.Error())
+		return
+	}
 	if _, err := google.SendRaw(ctx, hc, raw); err != nil {
 		if google.KindOf(err) == google.Reauth {
 			s.Sess.FlagReauth()
@@ -798,4 +816,124 @@ func (s *Server) setDeveloper(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]bool{"developer": in.Enabled})
+}
+
+// ---- PDF attachment from the in-app template ----
+
+func browserName() string {
+	p, err := engine.FindBrowser()
+	if err != nil {
+		return ""
+	}
+	return filepath.Base(p)
+}
+
+const maxLogoBytes = 300 << 10
+
+func (s *Server) setPDFDoc(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r)
+	if !ok {
+		writeErr(w, 400, "Bad form id.")
+		return
+	}
+	var in struct {
+		Enabled    bool   `json:"enabled"`
+		Filename   string `json:"filename"`
+		Title      string `json:"title"`
+		Body       string `json:"body"`
+		Footer     string `json:"footer"`
+		Color      string `json:"color"`
+		Logo       string `json:"logo"` // a data: URL for a new logo; empty keeps the current one
+		RemoveLogo bool   `json:"removeLogo"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	f, err := s.Store.Form(id)
+	if err != nil {
+		writeErr(w, 404, "Form not found.")
+		return
+	}
+	in.Filename, in.Title = strings.TrimSpace(in.Filename), strings.TrimSpace(in.Title)
+	switch {
+	case in.Filename == "" || len(in.Filename) > 100:
+		writeErr(w, 400, "Type a file name for the PDF, for example Certificate - {{Name}}.")
+		return
+	case len(in.Title) > 120 || len(in.Body) > 5000 || len(in.Footer) > 300:
+		writeErr(w, 400, "The title, text or footer is too long.")
+		return
+	case in.Enabled && strings.TrimSpace(in.Body) == "" && in.Title == "":
+		writeErr(w, 400, "Add a title or some text for the PDF.")
+		return
+	}
+	okColor := false
+	for _, c := range store.PDFColors {
+		okColor = okColor || c == in.Color
+	}
+	if !okColor {
+		writeErr(w, 400, "Choose one of the colours.")
+		return
+	}
+	titles := map[string]bool{}
+	for _, q := range f.Questions {
+		titles[strings.ToLower(q.Title)] = true
+	}
+	for _, t := range append(append(engine.Tokens(in.Filename), engine.Tokens(in.Title)...), append(engine.Tokens(in.Body), engine.Tokens(in.Footer)...)...) {
+		if !titles[strings.ToLower(t)] {
+			writeErr(w, 400, "{{"+t+"}} does not match a question on the form.")
+			return
+		}
+	}
+	d := store.PDFDoc{Enabled: in.Enabled, Filename: in.Filename, Title: in.Title, Body: in.Body, Footer: in.Footer, Color: in.Color}
+	if in.Logo != "" {
+		mime, data, err := parseLogo(in.Logo)
+		if err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		d.Logo, d.LogoMime = data, mime
+	}
+	if err := s.Store.SetPDFDoc(id, d, in.RemoveLogo); err != nil {
+		writeErr(w, 500, "Could not save that.")
+		return
+	}
+	saved, _ := s.Store.PDFDoc(id)
+	writeJSON(w, 200, saved)
+}
+
+// parseLogo accepts a PNG or JPEG data URL up to 300 KB and checks the bytes, not just the label.
+func parseLogo(u string) (string, []byte, error) {
+	rest, ok := strings.CutPrefix(u, "data:")
+	meta, b64, found := strings.Cut(rest, ",")
+	if !ok || !found || !strings.HasSuffix(meta, ";base64") {
+		return "", nil, errors.New("That logo could not be read. Use a PNG or JPEG picture.")
+	}
+	if len(b64) > maxLogoBytes*4/3+8 {
+		return "", nil, errors.New("The logo is too big. Use a picture under 300 KB.")
+	}
+	data, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil || len(data) == 0 || len(data) > maxLogoBytes {
+		return "", nil, errors.New("That logo could not be read. Use a PNG or JPEG picture under 300 KB.")
+	}
+	switch {
+	case bytes.HasPrefix(data, []byte("\x89PNG\r\n\x1a\n")):
+		return "image/png", data, nil
+	case bytes.HasPrefix(data, []byte{0xFF, 0xD8, 0xFF}):
+		return "image/jpeg", data, nil
+	}
+	return "", nil, errors.New("The logo must be a PNG or JPEG picture.")
+}
+
+func (s *Server) pdfLogo(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r)
+	if !ok {
+		writeErr(w, 400, "Bad form id.")
+		return
+	}
+	d, err := s.Store.PDFDoc(id)
+	if err != nil || len(d.Logo) == 0 {
+		writeErr(w, 404, "No logo.")
+		return
+	}
+	writeJSON(w, 200, map[string]string{"data": "data:" + d.LogoMime + ";base64," + base64.StdEncoding.EncodeToString(d.Logo)})
 }

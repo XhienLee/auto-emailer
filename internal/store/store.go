@@ -36,6 +36,7 @@ type Form struct {
 	Subject    string     `json:"subject"`
 	Body       string     `json:"body"`
 	Rules      []Rule     `json:"rules"`
+	PDFDoc     PDFDoc     `json:"pdfDoc"`
 }
 
 // Rule sends a different email when one answer matches. Rules run in order and the first match wins;
@@ -67,6 +68,7 @@ type Job struct {
 	Subject    string
 	Body       string
 	Rules      []Rule
+	PDFDoc     PDFDoc
 	Answers    map[string]string
 }
 
@@ -150,7 +152,7 @@ func Open(path string) (*Store, error) {
 			return nil, err
 		}
 	}
-	if _, err := db.Exec(schema + healthSchema + pluginSchema); err != nil {
+	if _, err := db.Exec(schema + healthSchema + pluginSchema + pdfDocSchema); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -263,6 +265,9 @@ func (s *Store) Forms() ([]Form, error) {
 		if out[i].Rules, err = s.Rules(out[i].ID); err != nil {
 			return nil, err
 		}
+		if out[i].PDFDoc, err = s.PDFDoc(out[i].ID); err != nil {
+			return nil, err
+		}
 	}
 	return out, nil
 }
@@ -319,7 +324,10 @@ func (s *Store) Form(id int64) (*Form, error) {
 	if err != nil {
 		return nil, err
 	}
-	f.Rules, err = s.Rules(f.ID)
+	if f.Rules, err = s.Rules(f.ID); err != nil {
+		return nil, err
+	}
+	f.PDFDoc, err = s.PDFDoc(f.ID)
 	return f, err
 }
 
@@ -432,6 +440,9 @@ func (s *Store) LoadJob(sendID int64) (*Job, error) {
 		j.Answers = map[string]string{}
 	}
 	if j.Rules, err = s.Rules(j.FormID); err != nil {
+		return nil, err
+	}
+	if j.PDFDoc, err = s.PDFDoc(j.FormID); err != nil {
 		return nil, err
 	}
 	return &j, nil

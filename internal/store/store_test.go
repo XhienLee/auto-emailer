@@ -221,3 +221,30 @@ func TestHealthNeedsConsecutiveFailuresAndRecovers(t *testing.T) {
 		t.Fatal("unknown check must be rejected")
 	}
 }
+
+func TestPDFDocDefaultsKeepAndRemoveLogo(t *testing.T) {
+	s := newStore(t)
+	f := addForm(t, s)
+	if d, _ := s.PDFDoc(f.ID); d.Enabled || d.Color != PDFColors[0] || d.HasLogo {
+		t.Fatalf("defaults wrong: %+v", d)
+	}
+	d := PDFDoc{Enabled: true, Filename: "F", Title: "T", Body: "B", Footer: "Z", Color: PDFColors[2], Logo: []byte{1, 2}, LogoMime: "image/png"}
+	if err := s.SetPDFDoc(f.ID, d, false); err != nil {
+		t.Fatal(err)
+	}
+	d.Logo, d.Title = nil, "T2" // saving again without a logo keeps the stored one
+	if err := s.SetPDFDoc(f.ID, d, false); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := s.PDFDoc(f.ID)
+	if !got.HasLogo || got.Title != "T2" || got.LogoMime != "image/png" {
+		t.Fatalf("logo should be kept: %+v", got)
+	}
+	_ = s.SetPDFDoc(f.ID, d, true)
+	if got, _ = s.PDFDoc(f.ID); got.HasLogo {
+		t.Fatal("logo should be removed")
+	}
+	if err := s.SetPDFDoc(999, d, false); err != ErrNotFound {
+		t.Fatalf("want ErrNotFound, got %v", err)
+	}
+}
