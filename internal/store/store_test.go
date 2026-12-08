@@ -1,0 +1,160 @@
+package store
+
+import (
+	"errors"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func newStore(t *testing.T) *Store {
+	t.Helper()
+	s, err := Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+func addForm(t *testing.T, s *Store) *Form {
+	t.Helper()
+	f := &Form{GoogleID: "gid-1", Title: "Workshop", RecipientQ: "q-email", Checkpoint: "2026-12-01T00:00:00Z",
+		Questions: []Question{{ID: "q-name", Title: "Name"}, {ID: "q-email", Title: "Email"}}, Subject: "Hi", Body: "Body"}
+	if err := s.AddForm(f); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func TestAddFormRejectsDuplicates(t *testing.T) {
+	s := newStore(t)
+	addForm(t, s)
+	err := s.AddForm(&Form{GoogleID: "gid-1", Title: "Again", Questions: []Question{}, Subject: "x", Body: "y"})
+	if !errors.Is(err, ErrDuplicate) {
+		t.Fatalf("want ErrDuplicate, got %v", err)
+	}
+}
+
+func TestIngestDedupesAndQueuesOneSendPerResponse(t *testing.T) {
+	s := newStore(t)
+	f := addForm(t, s)
+	in := []Incoming{{ID: "r1", SubmittedRaw: "2026-12-02T10:00:00Z", Answers: map[string]string{"q-email": "a@b.com"}}}
+
+	n, err := s.IngestResponses(f.ID, in, "2026-12-02T10:00:00Z")
+	if err != nil || n != 1 {
+		t.Fatalf("first ingest: n=%d err=%v", n, err)
+	}
+	n, err = s.IngestResponses(f.ID, in, "2026-12-02T10:00:00Z") // same response comes back (>= filter)
+	if err != nil || n != 0 {
+		t.Fatalf("second ingest should add nothing: n=%d err=%v", n, err)
+	}
+	got, _ := s.Form(f.ID)
+	if got.Checkpoint != "2026-12-02T10:00:00Z" {
+		t.Fatalf("checkpoint not moved: %q", got.Checkpoint)
+	}
+	rows, _ := s.ListSends("", 10)
+	if len(rows) != 1 || rows[0].Status != "pending" {
+		t.Fatalf("want one pending send, got %+v", rows)
+	}
+}
+
+func TestClaimIsExclusiveAndRespectsNextAttempt(t *testing.T) {
+	s := newStore(t)
+	f := addForm(t, s)
+	s.IngestResponses(f.ID, []Incoming{{ID: "r1", SubmittedRaw: "x", Answers: map[string]string{}}}, "")
+	now := time.Now().Unix()
+
+	id, ok, err := s.ClaimNext(now)
+	if err != nil || !ok {
+		t.Fatalf("claim: ok=%v err=%v", ok, err)
+	}
+	if _, ok, _ := s.ClaimNext(now); ok {
+		t.Fatal("the same send was claimed twice")
+	}
+	job, err := s.LoadJob(id)
+	if err != nil || job.Attempts != 1 || job.FormTitle != "Workshop" {
+		t.Fatalf("job: %+v err=%v", job, err)
+	}
+	if err := s.Requeue(id, now+3600, "slow down", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := s.ClaimNext(now); ok {
+		t.Fatal("claimed before next_attempt_at")
+	}
+	if _, ok, _ := s.ClaimNext(now + 3601); !ok {
+		t.Fatal("should be claimable after next_attempt_at")
+	}
+}
+
+func TestRequeueRefundKeepsAttemptCountHonest(t *testing.T) {
+	s := newStore(t)
+	f := addForm(t, s)
+	s.IngestResponses(f.ID, []Incoming{{ID: "r1", SubmittedRaw: "x", Answers: map[string]string{}}}, "")
+	id, _, _ := s.ClaimNext(time.Now().Unix())
+	s.Requeue(id, 0, "limit", true)
+	job, _ := s.LoadJob(id)
+	if job.Attempts != 0 {
+		t.Fatalf("attempt should be refunded, got %d", job.Attempts)
+	}
+}
+
+func TestRecoverInterruptedNeverResendsOnItsOwn(t *testing.T) {
+	s := newStore(t)
+	f := addForm(t, s)
+	s.IngestResponses(f.ID, []Incoming{{ID: "r1", SubmittedRaw: "x", Answers: map[string]string{}}}, "")
+	s.ClaimNext(time.Now().Unix()) // now "sending", as if the app crashed here
+	n, err := s.RecoverInterrupted()
+	if err != nil || n != 1 {
+		t.Fatalf("n=%d err=%v", n, err)
+	}
+	rows, _ := s.ListSends("failed", 10)
+	if len(rows) != 1 {
+		t.Fatalf("want one failed send, got %+v", rows)
+	}
+	if _, ok, _ := s.ClaimNext(time.Now().Unix() + 10); ok {
+		t.Fatal("an interrupted send must not be picked up again automatically")
+	}
+}
+
+func TestResendOnlyWorksOnFailed(t *testing.T) {
+	s := newStore(t)
+	f := addForm(t, s)
+	s.IngestResponses(f.ID, []Incoming{{ID: "r1", SubmittedRaw: "x", Answers: map[string]string{}}}, "")
+	id, _, _ := s.ClaimNext(time.Now().Unix())
+	s.MarkSent(id, "gm1", "sent/x.eml", "a@b.com", "Hi")
+	if ok, _ := s.Resend(id); ok {
+		t.Fatal("a sent email must not be resendable")
+	}
+	s.MarkFailed(id, "boom", "a@b.com", "Hi")
+	if ok, err := s.Resend(id); err != nil || !ok {
+		t.Fatalf("failed email should be resendable: ok=%v err=%v", ok, err)
+	}
+}
+
+func TestDeleteFormRemovesItsResponsesAndSends(t *testing.T) {
+	s := newStore(t)
+	f := addForm(t, s)
+	s.IngestResponses(f.ID, []Incoming{{ID: "r1", SubmittedRaw: "x", Answers: map[string]string{}}}, "")
+	if err := s.DeleteForm(f.ID); err != nil {
+		t.Fatal(err)
+	}
+	if rows, _ := s.ListSends("", 10); len(rows) != 0 {
+		t.Fatalf("sends should cascade away, got %+v", rows)
+	}
+}
+
+func TestSettingsAndAccount(t *testing.T) {
+	s := newStore(t)
+	if s.Setting("nope") != "" {
+		t.Fatal("missing setting should be empty")
+	}
+	s.SetAccount("me@example.com")
+	if s.Account() != "me@example.com" {
+		t.Fatal("account not saved")
+	}
+	s.ClearAccount()
+	if s.Account() != "" {
+		t.Fatal("account not cleared")
+	}
+}

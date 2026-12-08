@@ -1,0 +1,6 @@
+autoemailer
+autoemailer.exe
+*.db
+*.db-wal
+*.db-shm
+dist/

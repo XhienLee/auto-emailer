@@ -1,0 +1,346 @@
+'use strict';
+(() => {
+  // The session token arrives once in the URL fragment, is kept for this tab only, and is removed from the address bar.
+  const TK = 'ae-token';
+  const fromHash = new URLSearchParams(location.hash.slice(1)).get('token');
+  if (fromHash) { sessionStorage.setItem(TK, fromHash); history.replaceState(null, '', location.pathname); }
+
+  const $ = (s) => document.querySelector(s);
+  // Builds DOM with textContent only, never innerHTML, so answers or form titles can never run as script.
+  function h(tag, props, ...kids) {
+    const e = document.createElement(tag);
+    for (const [k, v] of Object.entries(props || {})) {
+      if (k === 'class') e.className = v;
+      else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+      else if (v === true) e.setAttribute(k, '');
+      else if (v !== false && v != null) e.setAttribute(k, v);
+    }
+    for (const c of kids.flat()) if (c != null) e.append(c instanceof Node ? c : document.createTextNode(String(c)));
+    return e;
+  }
+
+  let S = null, sends = [], filter = 'all', formsKey = '', view = null;
+  const wz = { step: 0, formId: null, subject: null, body: null, recipient: null, key: '' };
+  const THEME = 'ae-theme';
+  function applyTheme(t) { if (t) document.documentElement.setAttribute('data-theme', t); else document.documentElement.removeAttribute('data-theme'); }
+  applyTheme(localStorage.getItem(THEME));
+  function themeBtn(cls, label) {
+    return h('button', { class: 'themebtn ' + (cls || ''), type: 'button', 'aria-label': 'Switch between light and dark', onclick: () => {
+      const dark = (document.documentElement.getAttribute('data-theme') || (matchMedia('(prefers-color-scheme:dark)').matches ? 'dark' : 'light')) === 'dark';
+      const t = dark ? 'light' : 'dark'; localStorage.setItem(THEME, t); applyTheme(t); } }, icon('theme'), label || '');
+  }
+  const SVGNS = 'http://www.w3.org/2000/svg';
+  // Icons come from the sprite in index.html; built with createElementNS so no markup strings are parsed.
+  function icon(name) {
+    const svg = document.createElementNS(SVGNS, 'svg'); svg.setAttribute('class', 'ic'); svg.setAttribute('aria-hidden', 'true');
+    const use = document.createElementNS(SVGNS, 'use'); use.setAttribute('href', '#i-' + name); svg.append(use); return svg;
+  }
+
+  async function api(path, { method = 'GET', body } = {}) {
+    const headers = { Authorization: 'Bearer ' + (sessionStorage.getItem(TK) || '') };
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    const r = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    let data = null;
+    try { data = await r.json(); } catch (_) { /* no body */ }
+    if (r.status === 401) { fatal('This tab’s session has ended. Open Auto Emailer again from the app.'); throw new Error('unauthorized'); }
+    if (!r.ok) throw new Error((data && data.error) || 'Something went wrong.');
+    return data;
+  }
+
+  let toastTimer;
+  function toast(msg) {
+    const t = $('#toast'); t.textContent = msg; t.classList.add('show');
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 3200);
+  }
+  function fatal(msg) { $('#app').replaceChildren(h('div', { class: 'wrap' }, h('div', { class: 'banner bad', role: 'alert' }, msg))); }
+  async function busy(btn, label, fn) {
+    const old = btn.textContent; btn.disabled = true; btn.textContent = label;
+    try { await fn(); } catch (e) { if (e.message !== 'unauthorized') toast(e.message); } finally { btn.disabled = false; btn.textContent = old; }
+  }
+  const fmt = (sec) => sec ? new Date(sec * 1000).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
+
+  // ---- layout ----
+  function build() {
+    $('#app').replaceChildren(h('div', { class: 'app', id: 'shell' },
+      h('nav', { class: 'rail', 'aria-label': 'Main' },
+        h('div', { class: 'brand' }, icon('mail'), 'Auto Emailer'),
+        navBtn('activity', 'act', 'Activity'), navBtn('forms', 'form', 'Forms'), themeBtn('', 'Light / dark'),
+        h('div', { class: 'status', id: 'status' })),
+      h('main', {},
+        h('div', { id: 'banner' }),
+        h('section', { id: 'setup', hidden: true, 'aria-labelledby': 'h-setup' }),
+        h('section', { id: 'forms', hidden: true, 'aria-labelledby': 'h-forms' }),
+        h('section', { id: 'activity', hidden: true, 'aria-labelledby': 'h-act' }))));
+  }
+  function navBtn(v, ic, label) {
+    return h('button', { class: 'nav', 'data-view': v, onclick: () => { view = v; showView(); } }, icon(ic), label);
+  }
+  function showView() {
+    if (view === null || (view !== 'setup' && !S.connected)) view = needsSetup() ? 'setup' : 'activity';
+    $('#shell').classList.toggle('first', view === 'setup');
+    $('#setup').hidden = view !== 'setup';
+    document.querySelectorAll('.nav').forEach((n) => { if (n.dataset.view === view) n.setAttribute('aria-current', 'page'); else n.removeAttribute('aria-current'); });
+    $('#forms').hidden = view !== 'forms';
+    $('#activity').hidden = view !== 'activity';
+  }
+
+  function renderTop() {
+    const st = $('#status'); st.replaceChildren(); st.classList.toggle('paused', !!S.paused);
+    if (S.connected) {
+      const sw = h('input', { type: 'checkbox', role: 'switch', checked: !S.paused, onchange: async (e) => {
+        try { await api('/api/pause', { method: 'POST', body: { paused: !e.target.checked } }); toast(e.target.checked ? 'Auto-reply is on' : 'Auto-reply is paused'); refresh(); }
+        catch (err) { toast(err.message); }
+      } });
+      st.append(h('label', { class: 'sw live' }, S.paused ? 'Auto-reply is paused' : 'Auto-reply is on', sw),
+        h('div', { class: 'mut acct' }, 'Sending from ' + S.email),
+        h('button', { class: 'btn sm', onclick: async (e) => busy(e.target, 'Disconnecting…', async () => {
+          if (!confirm('Disconnect Google? Auto-reply stops until you sign in again.')) return;
+          await api('/api/auth/disconnect', { method: 'POST' }); formsKey = ''; await refresh(); }) }, 'Disconnect'));
+    }
+    const b = $('#banner'); b.replaceChildren();
+    if (!S.configured) b.append(h('div', { class: 'banner bad', role: 'alert' }, 'This build has no Google credentials yet. See the README, step 2.'));
+    else if (S.connected && S.needsReauth) b.append(h('div', { class: 'banner bad', role: 'alert' }, 'Google sign-in expired. No emails go out until you reconnect.', h('button', { class: 'btn sm', onclick: signIn }, 'Reconnect Google')));
+    else if (S.connected && S.paused) b.append(h('div', { class: 'banner', role: 'status' }, 'Auto-reply is paused. New responses are saved but not emailed until you turn it back on.'));
+  }
+
+  async function signIn() {
+    try { const r = await api('/api/auth/start', { method: 'POST' }); window.open(r.url, '_blank', 'noopener'); toast('Finish signing in in the new tab.'); }
+    catch (e) { toast(e.message); }
+  }
+
+
+  // ---- setup wizard ----
+  const needsSetup = () => !S.connected || S.forms.length === 0;
+  const STEPS = ['Connect Google', 'Pick your form', 'Write the email', 'Test and turn on'];
+  const curForm = () => S.forms.find((f) => f.id === wz.formId) || null;
+
+  function startWizard() { wz.formId = null; wz.subject = wz.body = wz.recipient = null; wz.step = S.connected ? 1 : 0; view = 'setup'; wz.key = ''; showView(); renderSetup(); }
+  function go(n) { wz.step = n; wz.key = ''; renderSetup(); }
+
+  function renderSetup() {
+    if (view !== 'setup') return;
+    if (!S.connected) wz.step = 0;
+    const f = curForm();
+    const key = [wz.step, S.connected, S.email, S.configured, wz.formId, f ? f.questions.length : 0].join('|');
+    if (key === wz.key) return; // do not rebuild while someone is typing
+    wz.key = key;
+    const steps = h('ol', { class: 'steps', 'aria-label': 'Setup steps' }, STEPS.map((t, i) =>
+      h('li', { class: i === wz.step ? 'on' : i < wz.step ? 'done' : '', 'aria-current': i === wz.step ? 'step' : null }, h('b', {}, i < wz.step ? icon('ok') : String(i + 1)), h('span', {}, t))));
+    const panels = [stepConnect, stepForm, stepWrite, stepTest];
+    $('#setup').replaceChildren(
+      h('div', { class: 'head solo' }, h('div', {}, h('h1', { id: 'h-setup' }, 'Set up your first auto-reply'), h('p', { class: 'mut' }, 'Four short steps. Your responses and emails stay on this computer.')), themeBtn()),
+      h('div', { class: 'wiz' }, steps, h('div', { class: 'panel' }, panels[wz.step]())));
+  }
+
+  function stepConnect() {
+    const next = h('button', { class: 'btn pri', disabled: !S.connected, onclick: () => go(1) }, 'Continue');
+    const skip = S.forms.length ? h('button', { class: 'btn', onclick: () => { view = 'activity'; showView(); } }, 'Skip, show me the app') : h('span', {});
+    return h('div', { class: 'step' },
+      h('h2', {}, 'Connect your Google account'),
+      h('p', { class: 'mut' }, 'Emails are sent from your own Gmail address, so replies land in your inbox.'),
+      h('ul', { class: 'perm' }, h('li', {}, 'Send emails for you'), h('li', {}, 'Read the questions and answers of forms you pick'), h('li', {}, 'Never read your inbox or other files')),
+      !S.configured ? h('p', { class: 'err', role: 'alert' }, 'This build has no Google credentials yet. See the README, step 2.') : null,
+      S.connected
+        ? h('div', { class: 'who' }, icon('ok'), 'Connected as ' + S.email)
+        : h('button', { class: 'gbtn', disabled: !S.configured, onclick: signIn }, 'Sign in with Google'),
+      h('div', { class: 'foot' }, skip, next));
+  }
+
+  function stepForm() {
+    const f = curForm();
+    const input = h('input', { type: 'text', id: 'link', 'aria-describedby': 'link-help', autocomplete: 'off', value: '' });
+    const err = h('p', { class: 'err', role: 'alert', hidden: true });
+    const add = h('button', { class: 'btn' }, 'Find my form');
+    add.addEventListener('click', () => busy(add, 'Looking…', async () => {
+      err.hidden = true; input.removeAttribute('aria-invalid');
+      try {
+        const r = await api('/api/forms', { method: 'POST', body: { link: input.value } });
+        wz.formId = r.id; wz.recipient = r.recipientQuestionId || ''; wz.subject = r.subject; wz.body = r.body;
+        S = await api('/api/status'); wz.key = ''; renderSetup();
+      } catch (e) { err.textContent = e.message; err.hidden = false; input.setAttribute('aria-invalid', 'true'); }
+    }));
+    const recip = f ? h('select', { id: 'recip' },
+      h('option', { value: '', disabled: true, selected: !wz.recipient }, 'Choose a question…'),
+      f.questions.map((q) => h('option', { value: q.id, selected: q.id === wz.recipient }, q.title)),
+      h('option', { value: '__respondent__', selected: wz.recipient === '__respondent__' }, 'The email the form collected automatically')) : null;
+    if (recip) recip.addEventListener('change', () => { wz.recipient = recip.value; next.disabled = !recip.value; });
+    const next = h('button', { class: 'btn pri', disabled: !f || !wz.recipient, onclick: () => go(2) }, 'Continue');
+    return h('div', { class: 'step' },
+      h('h2', {}, 'Which form should get an auto-reply?'),
+      f ? h('div', { class: 'who' }, icon('ok'), 'Found “' + f.title + '”') : null,
+      h('label', { class: 'f' }, f ? 'Use a different form' : 'Link to your Google Form',
+        h('span', { class: 'help', id: 'link-help' }, 'Open the form for editing and copy the address from the browser. It contains /edit.'), input),
+      err, h('div', {}, add),
+      recip ? h('label', { class: 'f' }, 'Which question holds the person’s email?', h('span', { class: 'help' }, 'The reply goes only to this address.'), recip) : null,
+      h('div', { class: 'foot' }, h('button', { class: 'btn', onclick: () => go(0) }, 'Back'), next));
+  }
+
+  function stepWrite() {
+    const f = curForm(); if (!f) { wz.step = 1; return stepForm(); }
+    if (wz.subject === null) { wz.subject = f.subject; wz.body = f.body; }
+    const subject = h('input', { type: 'text', id: 'wsub', value: wz.subject, maxlength: '200' });
+    const body = h('textarea', { id: 'wbody' }, wz.body);
+    const pSub = h('div', {}), pBody = h('p', {});
+    const known = new Map(f.questions.map((q) => [q.title.toLowerCase(), q.title]));
+    const prev = (t) => { const out = []; let last = 0; for (const m of t.matchAll(TOKEN_RE)) {
+      out.push(t.slice(last, m.index)); const hit = known.get(m[1].trim().toLowerCase());
+      out.push(hit ? '[' + hit + ']' : h('mark', {}, m[0])); last = m.index + m[0].length; } out.push(t.slice(last)); return out; };
+    const refreshPreview = () => { wz.subject = subject.value; wz.body = body.value; pSub.replaceChildren('Subject: ', h('b', {}, prev(subject.value))); pBody.replaceChildren(...prev(body.value)); };
+    subject.addEventListener('input', refreshPreview); body.addEventListener('input', refreshPreview); refreshPreview();
+    const chips = f.questions.map((q) => h('button', { class: 'chip', type: 'button', onclick: () => {
+      body.setRangeText('{{' + q.title + '}}', body.selectionStart, body.selectionEnd, 'end'); body.focus(); refreshPreview(); } }, q.title));
+    const err = h('p', { class: 'err', role: 'alert', hidden: true });
+    const next = h('button', { class: 'btn pri' }, 'Continue');
+    next.addEventListener('click', () => busy(next, 'Saving…', async () => {
+      err.hidden = true; body.removeAttribute('aria-invalid');
+      try { await saveForm(f, true); go(3); }
+      catch (e) { err.textContent = e.message; err.hidden = false; body.setAttribute('aria-invalid', 'true'); }
+    }));
+    return h('div', { class: 'step' },
+      h('h2', {}, 'Write the email'),
+      h('div', { class: 'two' },
+        h('div', { class: 'stack1' },
+          h('label', { class: 'f' }, 'Subject', h('span', { class: 'help' }, 'Use the buttons below to drop in a person’s answer.'), subject),
+          h('label', { class: 'f' }, 'Message', body),
+          h('div', { class: 'chips' }, h('span', { class: 'mut', style: null }, 'Insert an answer:'), chips)),
+        h('div', {}, h('div', { class: 'mut pvl' }, 'Preview'), h('div', { class: 'mail', 'aria-live': 'polite' }, pSub, pBody))),
+      err,
+      h('div', { class: 'foot' }, h('button', { class: 'btn', onclick: () => go(1) }, 'Back'), next));
+  }
+
+  async function saveForm(f, paused) {
+    await api('/api/forms/' + f.id, { method: 'PUT', body: { recipientQuestionId: wz.recipient, paused, subject: wz.subject, body: wz.body } });
+    S = await api('/api/status');
+  }
+
+  function stepTest() {
+    const f = curForm(); if (!f) { wz.step = 1; return stepForm(); }
+    const test = h('button', { class: 'btn', onclick: (e) => busy(e.currentTarget, 'Sending test…', async () => {
+      const r = await api('/api/forms/' + f.id + '/test', { method: 'POST' }); toast('Test sent to ' + r.sentTo + '. Check your inbox.'); }) }, icon('mail'), 'Send test to me');
+    const go_ = h('button', { class: 'btn pri' }, 'Turn on auto-reply');
+    go_.addEventListener('click', () => busy(go_, 'Turning on…', async () => {
+      await saveForm(f, false); formsKey = ''; view = 'activity'; wz.formId = null; await refresh(); toast('Auto-reply is on for ' + f.title); }));
+    return h('div', { class: 'step' },
+      h('h2', {}, 'Send yourself a test, then turn it on'),
+      h('p', { class: 'mut' }, 'The test goes to ' + S.email + ' only. Nobody else is emailed until you turn this on.'),
+      h('div', {}, test),
+      h('p', { class: 'mut' }, 'After that, the app checks for new responses every few minutes. Only people who fill in the form from now on get an email.'),
+      h('div', { class: 'foot' }, h('button', { class: 'btn', onclick: () => go(2) }, 'Back'), go_));
+  }
+
+  // ---- forms ----
+  const TOKEN_RE = /\{\{\s*([^{}]+?)\s*\}\}/g;
+
+  function renderForms() {
+    const box = $('#forms'); if (!S.connected) return;
+    const key = JSON.stringify(S.forms.map((f) => [f.id, f.recipientQuestionId, f.paused, f.subject, f.body]));
+    if (key === formsKey) return; // do not rebuild while someone is typing
+    formsKey = key;
+    box.replaceChildren(
+      h('div', { class: 'head' }, h('div', {}, h('h1', { id: 'h-forms' }, 'Forms'), h('p', { class: 'mut' }, 'Each form gets its own reply. Only new responses are emailed.')), h('button', { class: 'btn', onclick: startWizard }, 'Guided setup')),
+      h('div', { class: 'stack' }));
+    const list = box.lastChild;
+    list.append(addFormPanel());
+    S.forms.forEach((f) => list.append(formPanel(f)));
+  }
+
+  function addFormPanel() {
+    const input = h('input', { type: 'text', id: 'link', 'aria-describedby': 'link-help', autocomplete: 'off' });
+    const err = h('p', { class: 'err', role: 'alert', hidden: true });
+    const btn = h('button', { class: 'btn pri' }, 'Add form');
+    btn.addEventListener('click', () => busy(btn, 'Adding…', async () => {
+      err.hidden = true; input.removeAttribute('aria-invalid');
+      try { await api('/api/forms', { method: 'POST', body: { link: input.value } }); input.value = ''; formsKey = ''; await refresh(); toast('Form added. It stays off until you switch Auto-reply on for it.'); }
+      catch (e) { err.textContent = e.message; err.hidden = false; input.setAttribute('aria-invalid', 'true'); }
+    }));
+    return h('section', { class: 'panel' },
+      h('h2', {}, S.forms.length ? 'Add another form' : 'Add your first form'),
+      h('label', { class: 'f' }, 'Link to your Google Form', h('span', { class: 'help', id: 'link-help' }, 'Open the form for editing and copy the address from the browser. It contains /edit.'), input),
+      err, h('div', { class: 'row' }, btn));
+  }
+
+  function formPanel(f) {
+    const recip = h('select', { id: 'r' + f.id, 'aria-describedby': 'rh' + f.id },
+      h('option', { value: '', disabled: true, selected: !f.recipientQuestionId }, 'Choose a question…'),
+      f.questions.map((q) => h('option', { value: q.id, selected: q.id === f.recipientQuestionId }, q.title)),
+      h('option', { value: '__respondent__', selected: f.recipientQuestionId === '__respondent__' }, 'The email the form collected automatically'));
+    const subject = h('input', { type: 'text', id: 's' + f.id, value: f.subject, maxlength: '200' });
+    const body = h('textarea', { id: 'b' + f.id }, f.body);
+    const on = h('input', { type: 'checkbox', role: 'switch', checked: !f.paused });
+    const pSub = h('div', {}), pBody = h('p', {});
+    const preview = h('div', { class: 'mail', 'aria-live': 'polite' }, pSub, pBody);
+    const err = h('p', { class: 'err', role: 'alert', hidden: true });
+    const known = new Set(f.questions.map((q) => q.title.toLowerCase()));
+    const show = (t) => t.replace(TOKEN_RE, (m, name) => known.has(name.trim().toLowerCase()) ? '[' + name.trim() + ']' : m);
+    const refreshPreview = () => { pSub.textContent = 'Subject: ' + show(subject.value); pBody.textContent = show(body.value); };
+    subject.addEventListener('input', refreshPreview); body.addEventListener('input', refreshPreview); refreshPreview();
+
+    const chips = f.questions.map((q) => h('button', { class: 'chip', type: 'button', onclick: () => {
+      const t = '{{' + q.title + '}}'; body.setRangeText(t, body.selectionStart, body.selectionEnd, 'end'); body.focus(); refreshPreview(); } }, q.title));
+
+    const save = h('button', { class: 'btn pri' }, 'Save');
+    save.addEventListener('click', () => busy(save, 'Saving…', async () => {
+      err.hidden = true; body.removeAttribute('aria-invalid');
+      try {
+        await api('/api/forms/' + f.id, { method: 'PUT', body: { recipientQuestionId: recip.value, paused: !on.checked, subject: subject.value, body: body.value } });
+        formsKey = ''; await refresh(); toast('Saved');
+      } catch (e) { err.textContent = e.message; err.hidden = false; body.setAttribute('aria-invalid', 'true'); }
+    }));
+    const test = h('button', { class: 'btn' }, 'Send test to me');
+    test.addEventListener('click', () => busy(test, 'Sending…', async () => {
+      const r = await api('/api/forms/' + f.id + '/test', { method: 'POST' }); toast('Test sent to ' + r.sentTo);
+    }));
+    const del = h('button', { class: 'btn danger' }, 'Remove form');
+    del.addEventListener('click', () => busy(del, 'Removing…', async () => {
+      if (!confirm('Remove “' + f.title + '” and its saved responses from this app? Your Google Form is not touched.')) return;
+      await api('/api/forms/' + f.id, { method: 'DELETE' }); formsKey = ''; await refresh();
+    }));
+
+    return h('section', { class: 'panel' },
+      h('div', { class: 'row split' }, h('h2', {}, f.title), h('label', { class: 'sw' }, 'Auto-reply on', on)),
+      f.lastError ? h('p', { class: 'err', role: 'alert' }, 'Last check failed: ' + f.lastError) : null,
+      h('label', { class: 'f' }, 'Which question holds the person’s email?', h('span', { class: 'help', id: 'rh' + f.id }, 'The reply goes only to this address.'), recip),
+      h('label', { class: 'f' }, 'Subject', subject),
+      h('label', { class: 'f' }, 'Message', h('span', { class: 'help' }, 'Use the buttons below to drop in a person’s answer.'), body),
+      h('div', { class: 'chips' }, h('span', { class: 'mut' }, 'Insert an answer:'), chips),
+      err,
+      h('div', {}, h('h3', {}, 'Preview'), preview),
+      h('div', { class: 'row' }, save, test, del));
+  }
+
+  // ---- activity ----
+  const SI = { sent: 'ok', failed: 'bad', skipped: 'skip', pending: 'clock', sending: 'clock' };
+  function renderActivity() {
+    const a = $('#activity'); if (!S.connected) return;
+    const count = (k) => sends.filter((r) => r.status === k).length;
+    const tabs = h('div', { class: 'tabs', role: 'tablist', 'aria-label': 'Filter by status' },
+      ['all', 'sent', 'failed', 'skipped', 'pending'].map((k) => h('button', { class: 'tab', role: 'tab', 'aria-selected': String(filter === k), onclick: () => { filter = k; renderActivity(); } }, k[0].toUpperCase() + k.slice(1))));
+    const rows = sends.filter((r) => filter === 'all' || r.status === filter);
+    const body = rows.map((r) => h('tr', {},
+      h('td', { class: 't' }, fmt(r.updatedAt)), h('td', {}, r.to || '—'), h('td', {}, r.subject || '—'),
+      h('td', {}, h('span', { class: 'pill s-' + r.status }, icon(SI[r.status] || 'clock'), r.status[0].toUpperCase() + r.status.slice(1)), r.error ? h('span', { class: 'why' }, r.error) : null),
+      h('td', {}, r.status === 'failed' ? h('button', { class: 'btn sm', onclick: (e) => busy(e.target, 'Queuing…', async () => { await api('/api/sends/' + r.id + '/resend', { method: 'POST' }); toast('Queued to send again'); await refresh(); }) }, 'Resend') : null)));
+    const pct = S.dailyLimit ? Math.min(100, Math.round(S.dailySent * 100 / S.dailyLimit)) : 0;
+    const fill = h('i', {}); fill.style.width = pct + '%';
+    const bar = h('div', { class: 'bar', role: 'progressbar', 'aria-valuenow': String(S.dailySent), 'aria-valuemax': String(S.dailyLimit), 'aria-label': 'Emails sent today' }, fill);
+    a.replaceChildren(
+      h('div', { class: 'head' }, h('div', {}, h('h1', { id: 'h-act' }, 'Activity'), h('p', { class: 'mut' }, 'Every reply this app has sent, newest first.')),
+        h('button', { class: 'btn', onclick: (e) => busy(e.target, 'Checking…', async () => { await api('/api/poll', { method: 'POST' }); await new Promise((r) => setTimeout(r, 1500)); await refresh(); }) }, 'Check for new responses now')),
+      h('div', { class: 'sum' },
+        h('p', {}, h('b', {}, S.dailySent), ' sent today, ', h('b', {}, count('failed')), ' failed, ', h('b', {}, count('skipped')), ' skipped'),
+        h('div', { class: 'meter' }, h('div', { class: 'top' }, h('span', {}, 'Daily sending limit'), h('span', {}, S.dailySent + ' of ' + S.dailyLimit)), bar)),
+      tabs,
+      h('div', { class: 'panel flush' }, rows.length
+        ? h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, ['Time', 'Sent to', 'Email', 'Status', ''].map((t) => h('th', {}, t)))), h('tbody', {}, body)))
+        : h('div', { class: 'empty' }, 'Nothing here. Replies show up as people fill in your form.')));
+  }
+
+  async function refresh() {
+    try { S = await api('/api/status'); sends = S.connected ? await api('/api/sends?limit=200') : []; }
+    catch (_) { return; }
+    renderTop(); renderForms(); renderActivity(); showView(); renderSetup();
+  }
+
+  if (!sessionStorage.getItem(TK)) { document.addEventListener('DOMContentLoaded', () => fatal('Open Auto Emailer from the app so it can give this tab its key.')); return; }
+  document.addEventListener('DOMContentLoaded', () => { build(); refresh(); setInterval(refresh, 5000); });
+})();
