@@ -41,6 +41,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/auth/start", s.authStart)
 	mux.HandleFunc("POST /api/auth/disconnect", s.authDisconnect)
 	mux.HandleFunc("POST /api/pause", s.pause)
+	mux.HandleFunc("PUT /api/developer", s.setDeveloper)
 	mux.HandleFunc("POST /api/poll", s.pollNow)
 
 	mux.HandleFunc("POST /api/forms", s.addForm)
@@ -131,6 +132,8 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		"dailyLimit":  s.Worker.DailyLimit(),
 		"forms":       dtos,
 		"problems":    s.Store.OpenProblems(),
+		"developer":   s.Store.Setting("developer") == "1",
+		"pluginCount": s.pluginCount(),
 	})
 }
 
@@ -723,9 +726,27 @@ func (s *Server) approvePlugin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "Bad id.")
 		return
 	}
-	var in struct{ Fingerprint string }
+	var in struct {
+		Fingerprint string
+		Hosts       []string // the domains the person typed to confirm
+	}
 	if !readJSON(w, r, &in) {
 		return
+	}
+	p, err := s.Store.Plugin(id)
+	if err != nil {
+		writeErr(w, 404, "Plugin not found.")
+		return
+	}
+	typed := map[string]bool{}
+	for _, h := range in.Hosts {
+		typed[strings.ToLower(strings.TrimSpace(h))] = true
+	}
+	for _, h := range plugins.Hosts(p.Code) {
+		if !typed[strings.ToLower(h)] {
+			writeErr(w, 400, "Type the domain "+h+" to confirm that you want your data sent there.")
+			return
+		}
 	}
 	switch err := s.Store.ApprovePlugin(id, in.Fingerprint); {
 	case errors.Is(err, store.ErrStale):
@@ -750,4 +771,31 @@ func (s *Server) rejectPlugin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (s *Server) pluginCount() int {
+	ps, _ := s.Store.Plugins()
+	return len(ps)
+}
+
+// setDeveloper shows or hides the Plugins page. It cannot be turned off while plugins are installed,
+// because a plugin that is still running must stay visible so it can be reviewed or switched off.
+func (s *Server) setDeveloper(w http.ResponseWriter, r *http.Request) {
+	var in struct{ Enabled bool }
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if !in.Enabled && s.pluginCount() > 0 {
+		writeErr(w, 409, "Delete your plugins first. Plugins stay visible while any are installed.")
+		return
+	}
+	v := "0"
+	if in.Enabled {
+		v = "1"
+	}
+	if err := s.Store.SetSetting("developer", v); err != nil {
+		writeErr(w, 500, "Could not save that.")
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"developer": in.Enabled})
 }

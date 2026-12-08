@@ -84,10 +84,13 @@
         h('section', { id: 'activity', hidden: true, 'aria-labelledby': 'h-act' }))));
   }
   function navBtn(v, ic, label) {
-    return h('button', { class: 'nav', 'data-view': v, onclick: () => { view = v; showView(); if (v === 'health') loadHealth(); if (v === 'plugins') loadPlugins(); } }, icon(ic), label, v === 'health' ? h('span', { class: 'badge', id: 'hbadge', hidden: true }) : null);
+    return h('button', { class: 'nav', id: 'nav-' + v, 'data-view': v, onclick: () => { view = v; showView(); if (v === 'health') loadHealth(); if (v === 'plugins') loadPlugins(); } }, icon(ic), label, v === 'health' ? h('span', { class: 'badge', id: 'hbadge', hidden: true }) : null);
   }
   function showView() {
     if (view === null || (view !== 'setup' && !S.connected)) view = needsSetup() ? 'setup' : 'activity';
+    const devOn = !!(S.developer || S.pluginCount > 0);
+    $('#nav-plugins').hidden = !devOn;
+    if (view === 'plugins' && !devOn) view = 'activity';
     $('#shell').classList.toggle('first', view === 'setup');
     $('#setup').hidden = view !== 'setup';
     document.querySelectorAll('.nav').forEach((n) => { if (n.dataset.view === view) n.setAttribute('aria-current', 'page'); else n.removeAttribute('aria-current'); });
@@ -247,7 +250,7 @@
 
   function renderForms() {
     const box = $('#forms'); if (!S.connected) return;
-    const key = JSON.stringify(S.forms.map((f) => [f.id, f.recipientQuestionId, f.paused, f.subject, f.body]));
+    const key = JSON.stringify([S.developer, S.pluginCount, S.forms.map((f) => [f.id, f.recipientQuestionId, f.paused, f.subject, f.body])]);
     if (key === formsKey) return; // do not rebuild while someone is typing
     formsKey = key;
     box.replaceChildren(
@@ -256,6 +259,22 @@
     const list = box.lastChild;
     list.append(addFormPanel());
     S.forms.forEach((f) => list.append(formPanel(f)));
+    list.append(advancedPanel());
+  }
+
+
+  function advancedPanel() {
+    const locked = S.pluginCount > 0;
+    const sw = h('input', { type: 'checkbox', role: 'switch', checked: !!(S.developer || locked), disabled: locked });
+    sw.addEventListener('change', async () => {
+      try { await api('/api/developer', { method: 'PUT', body: { enabled: sw.checked } }); formsKey = ''; await refresh(); toast(sw.checked ? 'Developer features are on. Plugins is in the menu' : 'Developer features are off'); }
+      catch (e) { sw.checked = !sw.checked; toast(e.message); }
+    });
+    return h('section', { class: 'panel' },
+      h('h2', {}, 'Advanced'),
+      h('label', { class: 'sw' }, 'Show developer features', sw),
+      h('p', { class: 'mut' }, locked ? 'Plugins stay visible while any are installed. Delete them to hide this again.'
+        : 'Adds Plugins to the menu: small scripts for people who write code. You do not need this to use Auto Emailer.'));
   }
 
   function addFormPanel() {
@@ -459,6 +478,7 @@
   async function loadPlugins() {
     try { pv.list = await api('/api/plugins'); } catch (_) { return; }
     pv.loaded = true; drawPlugins();
+    if (S && S.pluginCount !== pv.list.length) { S.pluginCount = pv.list.length; formsKey = ''; showView(); renderForms(); }
   }
   const permList = (perms) => h('ul', { class: 'perm' }, perms.map((x) => h('li', { class: x.startsWith('net:') ? 'risk' : '' }, permText(x), x.startsWith('net:') ? ' (your data leaves this computer)' : '')));
 
@@ -527,9 +547,13 @@
     } else lines.forEach((l) => code.append(h('span', {}, '  ' + l)));
     const read = h('input', { type: 'checkbox', id: 'pread' });
     const approve = h('button', { class: 'btn pri', disabled: true }, 'Approve this code');
-    read.addEventListener('change', () => { approve.disabled = !read.checked; });
+    // A plugin that sends data out needs each domain typed, so approval cannot be a reflex click.
+    const hosts = p.permissions.filter((x) => x.startsWith('net:')).map((x) => x.slice(4));
+    const typed = hosts.map((host) => h('input', { type: 'text', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Type ' + host + ' to confirm', placeholder: host }));
+    const ready = () => { approve.disabled = !read.checked || typed.some((inp, i) => inp.value.trim().toLowerCase() !== hosts[i].toLowerCase()); };
+    read.addEventListener('change', ready); typed.forEach((inp) => inp.addEventListener('input', ready));
     approve.addEventListener('click', () => busy(approve, 'Approving…', async () => {
-      await api('/api/plugins/' + p.id + '/approve', { method: 'POST', body: { fingerprint: p.fingerprint } });
+      await api('/api/plugins/' + p.id + '/approve', { method: 'POST', body: { fingerprint: p.fingerprint, hosts: typed.map((i) => i.value) } });
       await loadPlugins(); toast('Approved. Fingerprint saved: ' + p.fingerprint.slice(0, 16));
     }));
     const reject = h('button', { class: 'btn' }, 'Reject');
@@ -544,6 +568,9 @@
       h('div', {}, h('h2', {}, p.name), h('p', { class: 'mut mt6' }, desc)),
       h('div', {}, h('h3', { class: 'mb6' }, 'This plugin can'), permList(p.permissions)),
       h('div', {}, h('h3', { class: 'mb6' }, 'Code'), code, h('p', { class: 'mut small' }, 'SHA-256 fingerprint of this code: ' + p.fingerprint.slice(0, 16) + '…')),
+      p.status !== 'ok' && hosts.length ? h('div', { class: 'warnbox' }, h('b', {}, 'This plugin sends people’s data off this computer.'),
+        h('p', {}, 'Anything it can read (' + (p.permissions.includes('read:answers') ? 'form answers, including names and email addresses' : 'what its permissions allow') + ') can be posted to the address' + (hosts.length > 1 ? 'es' : '') + ' below. Only continue if you trust that service. To confirm, type ' + (hosts.length > 1 ? 'each domain' : 'the domain') + ':'),
+        h('div', { class: 'stack1' }, typed)) : null,
       p.status === 'ok' ? null : h('label', { class: 'chk', for: 'pread' }, read, 'I read this code and I trust whoever wrote it'),
       h('div', { class: 'foot' },
         h('span', { class: 'row' }, h('button', { class: 'btn', onclick: () => { pv.cur = null; drawPlugins(); } }, 'Close'), h('button', { class: 'btn', onclick: () => { pv.edit = p.id; pv.adding = true; drawPlugins(); } }, 'Edit code'), del),

@@ -67,3 +67,35 @@ func TestPluginLifecycleRequiresApprovalOfExactCode(t *testing.T) {
 		t.Fatalf("delete: %d", c)
 	}
 }
+
+func TestNetPluginNeedsTheDomainTypedToApprove(t *testing.T) {
+	h := pluginAPI(t)
+	code := "// permissions: read:answers, net:hooks.slack.com\nfunction afterSend(ctx){}"
+	body, _ := json.Marshal(map[string]string{"name": "N", "code": code})
+	call(h, "POST", "/api/plugins", string(body))
+	fp := plugins.Fingerprint(code)
+	for _, hosts := range []string{`[]`, `["evil.com"]`} {
+		if c, m := call(h, "POST", "/api/plugins/1/approve", `{"fingerprint":"`+fp+`","hosts":`+hosts+`}`); c != 400 || !strings.Contains(m["error"].(string), "hooks.slack.com") {
+			t.Fatalf("hosts %s must be refused: %d %v", hosts, c, m)
+		}
+	}
+	if c, _ := call(h, "POST", "/api/plugins/1/approve", `{"fingerprint":"`+fp+`","hosts":[" Hooks.Slack.com "]}`); c != 200 {
+		t.Fatalf("typed domain (any case) should approve, got %d", c)
+	}
+}
+
+func TestDeveloperSwitchCannotHidePluginsThatAreInstalled(t *testing.T) {
+	h := pluginAPI(t)
+	if c, _ := call(h, "PUT", "/api/developer", `{"enabled":true}`); c != 200 {
+		t.Fatal("enable failed")
+	}
+	body, _ := json.Marshal(map[string]string{"name": "P", "code": "// permissions: read:answers\nfunction onResponse(){}"})
+	call(h, "POST", "/api/plugins", string(body))
+	if c, _ := call(h, "PUT", "/api/developer", `{"enabled":false}`); c != 409 {
+		t.Fatalf("must refuse to hide while plugins exist, got %d", c)
+	}
+	call(h, "DELETE", "/api/plugins/1", ``)
+	if c, _ := call(h, "PUT", "/api/developer", `{"enabled":false}`); c != 200 {
+		t.Fatal("should hide once no plugins remain")
+	}
+}
