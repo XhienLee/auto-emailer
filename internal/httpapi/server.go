@@ -25,6 +25,7 @@ type Server struct {
 	Sess   *google.Session
 	Poller *engine.Poller
 	Worker *engine.Worker
+	Mon    *engine.Monitor
 	Log    *slog.Logger
 	UI     fs.FS
 }
@@ -46,6 +47,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/forms/{id}", s.deleteForm)
 	mux.HandleFunc("POST /api/forms/{id}/test", s.testSend)
 	mux.HandleFunc("PUT /api/forms/{id}/rules", s.setRules)
+
+	mux.HandleFunc("GET /api/health", s.health)
+	mux.HandleFunc("PUT /api/health/settings", s.healthSettings)
+	mux.HandleFunc("POST /api/health/test-alert", s.testAlert)
 
 	mux.HandleFunc("GET /api/sends", s.listSends)
 	mux.HandleFunc("POST /api/sends/{id}/resend", s.resend)
@@ -116,6 +121,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		"dailySent":   sent,
 		"dailyLimit":  s.Worker.DailyLimit(),
 		"forms":       dtos,
+		"problems":    s.Store.OpenProblems(),
 	})
 }
 
@@ -509,4 +515,63 @@ func (s *Server) setRules(w http.ResponseWriter, r *http.Request) {
 	}
 	rules, _ := s.Store.Rules(id)
 	writeJSON(w, 200, map[string]any{"rules": rules})
+}
+
+// ---- health ----
+
+func (s *Server) health(w http.ResponseWriter, r *http.Request) {
+	checks, incs, err := s.Store.Health(time.Now())
+	if err != nil {
+		writeErr(w, 500, "Could not read health.")
+		return
+	}
+	writeJSON(w, 200, map[string]any{
+		"checks": checks, "incidents": incs,
+		"alertEmail": s.Store.Setting("alert_email"), "failsToDown": s.Store.FailsToDown(),
+		"labels": engine.CheckLabels,
+	})
+}
+
+func (s *Server) healthSettings(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		AlertEmail  string `json:"alertEmail"`
+		FailsToDown int    `json:"failsToDown"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	in.AlertEmail = strings.TrimSpace(in.AlertEmail)
+	if in.AlertEmail != "" {
+		addr, err := engine.ValidateRecipient(in.AlertEmail)
+		if err != nil {
+			writeErr(w, 400, "That email address does not look right.")
+			return
+		}
+		in.AlertEmail = addr
+	}
+	if in.FailsToDown < 1 || in.FailsToDown > 3 {
+		writeErr(w, 400, "Choose 1, 2 or 3 failed checks.")
+		return
+	}
+	if err := s.Store.SetSetting("alert_email", in.AlertEmail); err != nil {
+		writeErr(w, 500, "Could not save that.")
+		return
+	}
+	if err := s.Store.SetSetting("health_fails", strconv.Itoa(in.FailsToDown)); err != nil {
+		writeErr(w, 500, "Could not save that.")
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (s *Server) testAlert(w http.ResponseWriter, r *http.Request) {
+	if s.Store.Setting("alert_email") == "" {
+		writeErr(w, 400, "Type an email address and save first.")
+		return
+	}
+	if err := s.Mon.SendAlert(r.Context(), store.Event{Kind: "test"}); err != nil {
+		writeErr(w, 502, "Could not send the alert. If Gmail is the thing that is down, it cannot email you about itself. "+google.Friendly(err))
+		return
+	}
+	writeJSON(w, 200, map[string]string{"sentTo": s.Store.Setting("alert_email")})
 }

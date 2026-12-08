@@ -21,6 +21,7 @@ type Worker struct {
 	Sess    *google.Session
 	DataDir string
 	Log     *slog.Logger
+	Mon     *Monitor
 
 	wake chan struct{}
 	now  func() time.Time
@@ -122,6 +123,7 @@ func (w *Worker) process(ctx context.Context, id int64) {
 		w.sendFailed(job, err, p, now)
 		return
 	}
+	w.Mon.Report(store.CheckSend, true, "")
 	path := w.saveEML(id, raw, now)
 	if err := w.Store.MarkSent(id, gid, path, p.To, p.Subject); err != nil {
 		w.Log.Error("email sent but could not record it", "send", id, "err", err)
@@ -133,10 +135,12 @@ func (w *Worker) sendFailed(job *store.Job, err error, p Prepared, now time.Time
 	switch google.KindOf(err) {
 	case google.Reauth:
 		w.Sess.FlagReauth()
+		w.Mon.Report(store.CheckSignin, false, msg)
 		_ = w.Store.Requeue(job.SendID, now.Add(10*time.Minute).Unix(), msg, true)
 	case google.Permanent:
 		_ = w.Store.MarkFailed(job.SendID, msg, p.To, p.Subject)
 	default:
+		w.Mon.Report(store.CheckSend, false, msg)
 		if job.Attempts >= MaxAttempts {
 			_ = w.Store.MarkFailed(job.SendID, fmt.Sprintf("Gave up after %d tries. %s", job.Attempts, msg), p.To, p.Subject)
 			return

@@ -188,3 +188,36 @@ func TestRulesReplaceKeepOrderAndCascade(t *testing.T) {
 		t.Fatalf("rules should be deleted with the form, %d left", n)
 	}
 }
+
+func TestHealthNeedsConsecutiveFailuresAndRecovers(t *testing.T) {
+	s := newStore(t)
+	now := time.Unix(1_700_000_000, 0)
+	if ev, _ := s.Record(CheckSend, false, "boom", now); ev.Kind != "" {
+		t.Fatalf("one failure must not raise an alarm, got %q", ev.Kind)
+	}
+	if ev, _ := s.Record(CheckSend, true, "", now); ev.Kind != "" {
+		t.Fatalf("a success resets the count, got %q", ev.Kind)
+	}
+	s.Record(CheckSend, false, "boom", now)
+	ev, _ := s.Record(CheckSend, false, "boom again", now)
+	if ev.Kind != "down" || s.OpenProblems() != 1 {
+		t.Fatalf("two in a row should go down: %+v open=%d", ev, s.OpenProblems())
+	}
+	if ev, _ := s.Record(CheckSend, false, "still", now); ev.Kind != "" {
+		t.Fatal("a long outage must raise only one alarm")
+	}
+	ev, _ = s.Record(CheckSend, true, "", now.Add(3*time.Hour))
+	if ev.Kind != "up" || ev.Duration != 3*time.Hour || s.OpenProblems() != 0 {
+		t.Fatalf("recovery wrong: %+v", ev)
+	}
+	checks, incs, err := s.Health(now.Add(3 * time.Hour))
+	if err != nil || len(incs) != 1 || incs[0].Ended == 0 || len(checks) != 4 || len(checks[2].Days) != 90 {
+		t.Fatalf("snapshot wrong: %v %+v", err, incs)
+	}
+	if checks[2].Days[89].Pct < 0 || checks[0].Uptime != -1 {
+		t.Fatalf("days wrong: today=%v signin=%v", checks[2].Days[89].Pct, checks[0].Uptime)
+	}
+	if _, err := s.Record("bogus", true, "", now); err == nil {
+		t.Fatal("unknown check must be rejected")
+	}
+}

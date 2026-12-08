@@ -22,6 +22,7 @@ type Poller struct {
 	Log      *slog.Logger
 	Interval time.Duration
 	OnNew    func() // called when new responses were queued
+	Mon      *Monitor
 
 	kick  chan struct{}
 	mu    sync.Mutex
@@ -99,6 +100,11 @@ func (p *Poller) pollForm(ctx context.Context, f *store.Form) {
 			p.Sess.FlagReauth()
 		}
 		p.setState(f.ID, PollState{LastCheck: now, Err: google.Friendly(err)})
+		if google.KindOf(err) == google.Reauth {
+			p.Mon.Report(store.CheckSignin, false, google.Friendly(err))
+		} else {
+			p.Mon.Report(store.CheckForms, false, google.Friendly(err))
+		}
 		p.Log.Warn("poll failed", "form", f.ID, "kind", google.KindOf(err))
 		return
 	}
@@ -119,6 +125,7 @@ func (p *Poller) pollForm(ctx context.Context, f *store.Form) {
 		return
 	}
 	p.setState(f.ID, PollState{LastCheck: now})
+	p.Mon.Report(store.CheckForms, true, "")
 	if n > 0 && p.OnNew != nil {
 		p.OnNew()
 	}

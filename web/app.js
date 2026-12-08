@@ -72,17 +72,18 @@
     $('#app').replaceChildren(makeThemeBtn(), h('div', { class: 'app', id: 'shell' },
       h('nav', { class: 'rail', 'aria-label': 'Main' },
         h('div', { class: 'brand' }, icon('mail'), 'Auto Emailer'),
-        navBtn('activity', 'act', 'Activity'), navBtn('forms', 'form', 'Forms'), navBtn('rules', 'rule', 'Rules'), 
+        navBtn('activity', 'act', 'Activity'), navBtn('forms', 'form', 'Forms'), navBtn('rules', 'rule', 'Rules'), navBtn('health', 'health', 'Health'), 
         h('div', { class: 'status', id: 'status' })),
       h('main', {},
         h('div', { id: 'banner' }),
         h('section', { id: 'setup', hidden: true, 'aria-labelledby': 'h-setup' }),
         h('section', { id: 'forms', hidden: true, 'aria-labelledby': 'h-forms' }),
         h('section', { id: 'rules', hidden: true, 'aria-labelledby': 'h-rules' }),
+        h('section', { id: 'health', hidden: true, 'aria-labelledby': 'h-health' }),
         h('section', { id: 'activity', hidden: true, 'aria-labelledby': 'h-act' }))));
   }
   function navBtn(v, ic, label) {
-    return h('button', { class: 'nav', 'data-view': v, onclick: () => { view = v; showView(); } }, icon(ic), label);
+    return h('button', { class: 'nav', 'data-view': v, onclick: () => { view = v; showView(); if (v === 'health') loadHealth(); } }, icon(ic), label, v === 'health' ? h('span', { class: 'badge', id: 'hbadge', hidden: true }) : null);
   }
   function showView() {
     if (view === null || (view !== 'setup' && !S.connected)) view = needsSetup() ? 'setup' : 'activity';
@@ -91,6 +92,7 @@
     document.querySelectorAll('.nav').forEach((n) => { if (n.dataset.view === view) n.setAttribute('aria-current', 'page'); else n.removeAttribute('aria-current'); });
     $('#forms').hidden = view !== 'forms';
     $('#rules').hidden = view !== 'rules';
+    $('#health').hidden = view !== 'health';
     $('#activity').hidden = view !== 'activity';
   }
 
@@ -384,6 +386,65 @@
         h('button', { class: 'btn sm danger', 'aria-label': 'Remove rule ' + (i + 1), onclick: () => { rd.list.splice(i, 1); mark(); drawRules(f); } }, 'Remove')));
   }
 
+
+  // ---- health ----
+  const hv = { data: null, built: false, sum: null, list: null, inc: null };
+  function renderBadge() {
+    const b = $('#hbadge'); if (!b) return;
+    const n = S.problems || 0; b.hidden = !n; b.textContent = n + (n === 1 ? ' problem' : ' problems');
+  }
+  async function loadHealth() {
+    try { hv.data = await api('/api/health'); } catch (_) { return; }
+    if (!hv.built) buildHealth();
+    drawHealth();
+  }
+  const fmtDur = (sec) => sec < 90 ? 'under a minute' : sec < 5400 ? Math.round(sec / 60) + ' minutes' : sec < 172800 ? Math.round(sec / 3600) + ' hours' : Math.round(sec / 86400) + ' days';
+  const fmtDay = (sec) => new Date(sec * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+
+  function buildHealth() {
+    hv.built = true;
+    hv.sum = h('div', { class: 'allok', role: 'status' }); hv.list = h('div', { class: 'panel flush' }); hv.inc = h('tbody', {});
+    const to = h('input', { type: 'text', id: 'alertto', autocomplete: 'off', value: hv.data.alertEmail, 'aria-describedby': 'alert-help' });
+    const fails = h('select', { id: 'fails' }, [1, 2, 3].map((n) => h('option', { value: n, selected: n === hv.data.failsToDown }, n === 1 ? '1 failed check' : n + ' failed checks in a row')));
+    const err = h('p', { class: 'err', role: 'alert', hidden: true });
+    const save = async () => api('/api/health/settings', { method: 'PUT', body: { alertEmail: to.value, failsToDown: Number(fails.value) } });
+    const saveBtn = h('button', { class: 'btn pri' }, 'Save');
+    saveBtn.addEventListener('click', () => busy(saveBtn, 'Saving…', async () => { err.hidden = true; try { await save(); toast('Alert settings saved'); } catch (e) { err.textContent = e.message; err.hidden = false; } }));
+    const testBtn = h('button', { class: 'btn' }, 'Send a test alert');
+    testBtn.addEventListener('click', () => busy(testBtn, 'Sending…', async () => { err.hidden = true; try { await save(); const r = await api('/api/health/test-alert', { method: 'POST' }); toast('Test alert sent to ' + r.sentTo); } catch (e) { err.textContent = e.message; err.hidden = false; } }));
+    $('#health').replaceChildren(
+      h('div', { class: 'head' }, h('div', {}, h('h1', { id: 'h-health' }, 'Health'))),
+      hv.sum,
+      h('p', { class: 'mut' }, 'The app checks itself every 5 minutes. A check is marked down only after it fails several times in a row (you choose how many below), so one slow answer won’t raise an alarm.'),
+      h('p', { class: 'mut' }, 'Uptime over the past 90 days'),
+      hv.list,
+      h('h2', { class: 'h2s' }, 'Recent problems'),
+      h('div', { class: 'panel scroll' }, h('table', {}, h('thead', {}, h('tr', {}, ['When', 'Check', 'What happened', 'How long'].map((t) => h('th', {}, t)))), hv.inc)),
+      h('h2', { class: 'h2s' }, 'Alerts'),
+      h('div', { class: 'panel acard' },
+        h('label', { class: 'f' }, 'Email me when a check goes down or recovers', h('span', { class: 'help', id: 'alert-help' }, 'Leave empty for no alerts. If Gmail is what broke, Gmail can’t send this alert. You will still see it here and in the sidebar.'), to),
+        h('label', { class: 'f' }, 'Mark a check down after', fails), err,
+        h('div', { class: 'row' }, saveBtn, testBtn)));
+  }
+
+  function drawHealth() {
+    const { checks, incidents, labels } = hv.data;
+    const down = checks.filter((c) => c.down);
+    hv.sum.classList.toggle('bad', down.length > 0);
+    hv.sum.textContent = down.length ? (down.length === 1 ? labels[down[0].key] + ' is down' : down.length + ' checks are down') : 'All systems operational';
+    hv.list.replaceChildren(...checks.map((c) => {
+      const bars = c.days.map((d) => h('i', { class: 'd ' + (d.pct < 0 ? 'na' : d.pct >= 99 ? 'ok' : d.pct >= 95 ? 'warn' : 'bad'), title: d.date + ': ' + (d.pct < 0 ? 'no data' : d.pct.toFixed(1) + '%') }));
+      return h('div', { class: 'hrow' },
+        h('div', { class: 'htop' }, h('span', {}, h('b', {}, labels[c.key])), h('span', {}, h('b', { class: 'st ' + (c.down ? 'dn' : 'ok') }, c.down ? 'Down' : c.uptime < 0 ? 'No data yet' : 'Operational'))),
+        c.down ? h('p', { class: 'err' }, c.detail) : null,
+        h('div', { class: 'days', 'aria-hidden': 'true' }, bars),
+        h('div', { class: 'f90' }, h('span', {}, '90 days ago'), h('i', {}), h('span', {}, c.uptime < 0 ? 'No data yet' : c.uptime.toFixed(2) + ' % uptime'), h('i', {}), h('span', {}, 'Today')));
+    }));
+    hv.inc.replaceChildren(...(incidents.length ? incidents.map((i) => h('tr', {},
+      h('td', { class: 't' }, fmtDay(i.started)), h('td', {}, labels[i.check] || i.check), h('td', {}, i.detail), h('td', {}, i.ended ? fmtDur(i.ended - i.started) : 'Still down')))
+      : [h('tr', {}, h('td', { colspan: '4', class: 'mut' }, 'No problems so far.'))]));
+  }
+
   // ---- activity ----
   const SI = { sent: 'ok', failed: 'bad', skipped: 'skip', pending: 'clock', sending: 'clock' };
   const startOfToday = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime() / 1000; };
@@ -438,7 +499,7 @@
   async function refresh() {
     try { S = await api('/api/status'); sends = S.connected ? await api('/api/sends?limit=200') : []; }
     catch (_) { return; }
-    renderTop(); renderForms(); renderActivity(); renderRules(); showView(); renderSetup();
+    renderTop(); renderForms(); renderActivity(); renderRules(); showView(); renderSetup(); renderBadge(); if (view === 'health') loadHealth();
   }
 
   if (!sessionStorage.getItem(TK)) { document.addEventListener('DOMContentLoaded', () => fatal('Open Auto Emailer from the app so it can give this tab its key.')); return; }
