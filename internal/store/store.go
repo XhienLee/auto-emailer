@@ -150,7 +150,7 @@ func Open(path string) (*Store, error) {
 			return nil, err
 		}
 	}
-	if _, err := db.Exec(schema + healthSchema); err != nil {
+	if _, err := db.Exec(schema + healthSchema + pluginSchema); err != nil {
 		db.Close()
 		return nil, err
 	}

@@ -3,6 +3,7 @@ package engine
 import (
 	"bytes"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"mime"
@@ -22,6 +23,28 @@ type Message struct {
 	HTML      string
 	Date      time.Time
 	MessageID string // without angle brackets
+	Attach    []Attachment
+}
+
+// Attachment is a small file added by an approved plugin.
+type Attachment struct {
+	Name string
+	Type string
+	Data []byte
+}
+
+var badNameChars = regexp.MustCompile(`[^A-Za-z0-9._ -]`)
+
+// SafeFileName keeps letters, digits, dot, dash, underscore and space, so a plugin cannot inject headers or paths.
+func SafeFileName(n string) string {
+	n = strings.Trim(badNameChars.ReplaceAllString(n, ""), " .")
+	if len(n) > 80 {
+		n = n[len(n)-80:]
+	}
+	if n == "" {
+		n = "attachment.txt"
+	}
+	return n
 }
 
 var domainRe = regexp.MustCompile(`^[A-Za-z0-9.-]+$`)
@@ -50,18 +73,53 @@ func BuildMIME(m Message) ([]byte, error) {
 	if m.Date.IsZero() {
 		m.Date = time.Now()
 	}
-	var body bytes.Buffer
-	mw := multipart.NewWriter(&body)
-	if err := addPart(mw, "text/plain", m.Text); err != nil {
+	var alt bytes.Buffer
+	aw := multipart.NewWriter(&alt)
+	if err := addPart(aw, "text/plain", m.Text); err != nil {
 		return nil, err
 	}
 	if m.HTML != "" {
-		if err := addPart(mw, "text/html", m.HTML); err != nil {
+		if err := addPart(aw, "text/html", m.HTML); err != nil {
 			return nil, err
 		}
 	}
-	if err := mw.Close(); err != nil {
+	if err := aw.Close(); err != nil {
 		return nil, err
+	}
+	ctype := "multipart/alternative; boundary=" + aw.Boundary()
+	body := alt
+	if len(m.Attach) > 0 {
+		var mixed bytes.Buffer
+		xw := multipart.NewWriter(&mixed)
+		h := textproto.MIMEHeader{}
+		h.Set("Content-Type", ctype)
+		pw, err := xw.CreatePart(h)
+		if err != nil {
+			return nil, err
+		}
+		pw.Write(alt.Bytes())
+		for _, a := range m.Attach {
+			name := SafeFileName(a.Name)
+			ah := textproto.MIMEHeader{}
+			ah.Set("Content-Type", a.Type+"; name=\""+name+"\"")
+			ah.Set("Content-Disposition", "attachment; filename=\""+name+"\"")
+			ah.Set("Content-Transfer-Encoding", "base64")
+			w, err := xw.CreatePart(ah)
+			if err != nil {
+				return nil, err
+			}
+			enc := base64.StdEncoding.EncodeToString(a.Data)
+			for len(enc) > 76 {
+				w.Write([]byte(enc[:76] + "\r\n"))
+				enc = enc[76:]
+			}
+			w.Write([]byte(enc + "\r\n"))
+		}
+		if err := xw.Close(); err != nil {
+			return nil, err
+		}
+		ctype = "multipart/mixed; boundary=" + xw.Boundary()
+		body = mixed
 	}
 	var out bytes.Buffer
 	hdr := func(k, v string) { out.WriteString(k + ": " + v + "\r\n") }
@@ -74,7 +132,7 @@ func BuildMIME(m Message) ([]byte, error) {
 	}
 	hdr("MIME-Version", "1.0")
 	hdr("Auto-Submitted", "auto-replied") // RFC 3834: tells other auto-responders not to answer back
-	hdr("Content-Type", "multipart/alternative; boundary="+mw.Boundary())
+	hdr("Content-Type", ctype)
 	out.WriteString("\r\n")
 	out.Write(body.Bytes())
 	return out.Bytes(), nil

@@ -22,6 +22,7 @@ type Worker struct {
 	DataDir string
 	Log     *slog.Logger
 	Mon     *Monitor
+	Plugins *Runner
 
 	wake chan struct{}
 	now  func() time.Time
@@ -97,6 +98,10 @@ func (w *Worker) process(ctx context.Context, id int64) {
 		_ = w.Store.MarkSkipped(id, skip, p.To)
 		return
 	}
+	if job.Attempts <= 1 {
+		w.Plugins.OnResponse(job) // only on the first try, not on retries
+	}
+	w.Plugins.BeforeSend(job, &p)
 
 	sent, err := w.Store.SentSince(startOfDay(now).Unix())
 	if err == nil && sent >= w.DailyLimit() {
@@ -128,6 +133,7 @@ func (w *Worker) process(ctx context.Context, id int64) {
 	if err := w.Store.MarkSent(id, gid, path, p.To, p.Subject); err != nil {
 		w.Log.Error("email sent but could not record it", "send", id, "err", err)
 	}
+	w.Plugins.AfterSend(job, p)
 }
 
 func (w *Worker) sendFailed(job *store.Job, err error, p Prepared, now time.Time) {

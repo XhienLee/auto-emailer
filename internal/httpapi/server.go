@@ -15,6 +15,7 @@ import (
 
 	"autoemailer/internal/engine"
 	"autoemailer/internal/google"
+	"autoemailer/internal/plugins"
 	"autoemailer/internal/store"
 	"autoemailer/internal/vault"
 )
@@ -51,6 +52,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/health", s.health)
 	mux.HandleFunc("PUT /api/health/settings", s.healthSettings)
 	mux.HandleFunc("POST /api/health/test-alert", s.testAlert)
+
+	mux.HandleFunc("GET /api/plugins", s.listPlugins)
+	mux.HandleFunc("POST /api/plugins", s.addPlugin)
+	mux.HandleFunc("PUT /api/plugins/{id}", s.updatePlugin)
+	mux.HandleFunc("DELETE /api/plugins/{id}", s.deletePlugin)
+	mux.HandleFunc("PUT /api/plugins/{id}/enabled", s.enablePlugin)
+	mux.HandleFunc("POST /api/plugins/{id}/approve", s.approvePlugin)
+	mux.HandleFunc("POST /api/plugins/{id}/reject", s.rejectPlugin)
 
 	mux.HandleFunc("GET /api/sends", s.listSends)
 	mux.HandleFunc("POST /api/sends/{id}/resend", s.resend)
@@ -574,4 +583,171 @@ func (s *Server) testAlert(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]string{"sentTo": s.Store.Setting("alert_email")})
+}
+
+// ---- plugins ----
+
+type pluginDTO struct {
+	ID           int64    `json:"id"`
+	Name         string   `json:"name"`
+	Description  string   `json:"description"`
+	Code         string   `json:"code"`
+	Hooks        []string `json:"hooks"`
+	Permissions  []string `json:"permissions"`
+	Status       string   `json:"status"` // new, ok, changed
+	Fingerprint  string   `json:"fingerprint"`
+	Enabled      bool     `json:"enabled"`
+	LastError    string   `json:"lastError"`
+	ApprovedCode string   `json:"approvedCode"` // only when the code changed after approval, to show what changed
+}
+
+func toPluginDTO(p store.Plugin) pluginDTO {
+	d := pluginDTO{ID: p.ID, Name: p.Name, Description: p.Description, Code: p.Code,
+		Hooks: plugins.Hooks(p.Code), Permissions: plugins.Permissions(p.Code), Status: p.Status(),
+		Fingerprint: plugins.Fingerprint(p.Code), Enabled: p.Enabled && p.Status() == "ok", LastError: p.LastError}
+	if d.Hooks == nil {
+		d.Hooks = []string{}
+	}
+	if d.Permissions == nil {
+		d.Permissions = []string{}
+	}
+	if d.Status == "changed" {
+		d.ApprovedCode = p.ApprovedCode
+	}
+	return d
+}
+
+func (s *Server) listPlugins(w http.ResponseWriter, r *http.Request) {
+	ps, err := s.Store.Plugins()
+	if err != nil {
+		writeErr(w, 500, "Could not read plugins.")
+		return
+	}
+	out := make([]pluginDTO, 0, len(ps))
+	for _, p := range ps {
+		out = append(out, toPluginDTO(p))
+	}
+	writeJSON(w, 200, out)
+}
+
+func (s *Server) addPlugin(w http.ResponseWriter, r *http.Request) {
+	var in struct{ Name, Code, Description string }
+	if !readJSON(w, r, &in) {
+		return
+	}
+	in.Name = strings.TrimSpace(in.Name)
+	if err := plugins.Validate(in.Name, in.Code); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if len(in.Description) > 200 {
+		in.Description = in.Description[:200]
+	}
+	if in.Description == "" {
+		in.Description = "Added by you. Review it before it can run."
+	}
+	id, err := s.Store.AddPlugin(in.Name, in.Description, in.Code)
+	if err != nil {
+		writeErr(w, 500, "Could not save the plugin.")
+		return
+	}
+	p, _ := s.Store.Plugin(id)
+	writeJSON(w, 201, toPluginDTO(p))
+}
+
+func (s *Server) updatePlugin(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r)
+	if !ok {
+		writeErr(w, 400, "Bad id.")
+		return
+	}
+	var in struct{ Name, Code string }
+	if !readJSON(w, r, &in) {
+		return
+	}
+	in.Name = strings.TrimSpace(in.Name)
+	if err := plugins.Validate(in.Name, in.Code); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if err := s.Store.UpdatePlugin(id, in.Name, in.Code); err != nil {
+		writeErr(w, 404, "Plugin not found.")
+		return
+	}
+	p, _ := s.Store.Plugin(id)
+	writeJSON(w, 200, toPluginDTO(p))
+}
+
+func (s *Server) deletePlugin(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r)
+	if !ok {
+		writeErr(w, 400, "Bad id.")
+		return
+	}
+	if err := s.Store.DeletePlugin(id); err != nil {
+		writeErr(w, 404, "Plugin not found.")
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (s *Server) enablePlugin(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r)
+	if !ok {
+		writeErr(w, 400, "Bad id.")
+		return
+	}
+	var in struct{ Enabled bool }
+	if !readJSON(w, r, &in) {
+		return
+	}
+	p, err := s.Store.Plugin(id)
+	if err != nil {
+		writeErr(w, 404, "Plugin not found.")
+		return
+	}
+	if in.Enabled && p.Status() != "ok" {
+		writeErr(w, 409, "Approve this exact code before turning it on.")
+		return
+	}
+	if err := s.Store.SetPluginEnabled(id, in.Enabled); err != nil {
+		writeErr(w, 500, "Could not save that.")
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"enabled": in.Enabled})
+}
+
+func (s *Server) approvePlugin(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r)
+	if !ok {
+		writeErr(w, 400, "Bad id.")
+		return
+	}
+	var in struct{ Fingerprint string }
+	if !readJSON(w, r, &in) {
+		return
+	}
+	switch err := s.Store.ApprovePlugin(id, in.Fingerprint); {
+	case errors.Is(err, store.ErrStale):
+		writeErr(w, 409, "The code changed while you were reviewing it. Open it again and review the new code.")
+	case errors.Is(err, store.ErrNotFound):
+		writeErr(w, 404, "Plugin not found.")
+	case err != nil:
+		writeErr(w, 500, "Could not save that.")
+	default:
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	}
+}
+
+func (s *Server) rejectPlugin(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r)
+	if !ok {
+		writeErr(w, 400, "Bad id.")
+		return
+	}
+	if err := s.Store.RejectPlugin(id); err != nil {
+		writeErr(w, 404, "Plugin not found.")
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
 }

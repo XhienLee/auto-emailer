@@ -72,7 +72,7 @@
     $('#app').replaceChildren(makeThemeBtn(), h('div', { class: 'app', id: 'shell' },
       h('nav', { class: 'rail', 'aria-label': 'Main' },
         h('div', { class: 'brand' }, icon('mail'), 'Auto Emailer'),
-        navBtn('activity', 'act', 'Activity'), navBtn('forms', 'form', 'Forms'), navBtn('rules', 'rule', 'Rules'), navBtn('health', 'health', 'Health'), 
+        navBtn('activity', 'act', 'Activity'), navBtn('forms', 'form', 'Forms'), navBtn('rules', 'rule', 'Rules'), navBtn('health', 'health', 'Health'), navBtn('plugins', 'plug', 'Plugins'), 
         h('div', { class: 'status', id: 'status' })),
       h('main', {},
         h('div', { id: 'banner' }),
@@ -80,10 +80,11 @@
         h('section', { id: 'forms', hidden: true, 'aria-labelledby': 'h-forms' }),
         h('section', { id: 'rules', hidden: true, 'aria-labelledby': 'h-rules' }),
         h('section', { id: 'health', hidden: true, 'aria-labelledby': 'h-health' }),
+        h('section', { id: 'plugins', hidden: true, 'aria-labelledby': 'h-plug' }),
         h('section', { id: 'activity', hidden: true, 'aria-labelledby': 'h-act' }))));
   }
   function navBtn(v, ic, label) {
-    return h('button', { class: 'nav', 'data-view': v, onclick: () => { view = v; showView(); if (v === 'health') loadHealth(); } }, icon(ic), label, v === 'health' ? h('span', { class: 'badge', id: 'hbadge', hidden: true }) : null);
+    return h('button', { class: 'nav', 'data-view': v, onclick: () => { view = v; showView(); if (v === 'health') loadHealth(); if (v === 'plugins') loadPlugins(); } }, icon(ic), label, v === 'health' ? h('span', { class: 'badge', id: 'hbadge', hidden: true }) : null);
   }
   function showView() {
     if (view === null || (view !== 'setup' && !S.connected)) view = needsSetup() ? 'setup' : 'activity';
@@ -93,6 +94,7 @@
     $('#forms').hidden = view !== 'forms';
     $('#rules').hidden = view !== 'rules';
     $('#health').hidden = view !== 'health';
+    $('#plugins').hidden = view !== 'plugins';
     $('#activity').hidden = view !== 'activity';
   }
 
@@ -214,7 +216,7 @@
         h('div', { class: 'stack1' },
           h('label', { class: 'f' }, 'Subject', h('span', { class: 'help' }, 'Use the buttons below to drop in a person’s answer.'), subject),
           h('label', { class: 'f' }, 'Message', body),
-          h('div', { class: 'chips' }, h('span', { class: 'mut', style: null }, 'Insert an answer:'), chips)),
+          h('div', { class: 'chips' }, h('span', { class: 'mut' }, 'Insert an answer:'), chips)),
         h('div', {}, h('div', { class: 'mut pvl' }, 'Preview'), h('div', { class: 'mail', 'aria-live': 'polite' }, pSub, pBody))),
       err,
       h('div', { class: 'foot' }, h('button', { class: 'btn', onclick: () => go(1) }, 'Back'), next));
@@ -358,7 +360,7 @@
     box.replaceChildren(...[
       h('div', { class: 'head' }, h('div', {}, h('h1', { id: 'h-rules' }, 'Rules'), h('p', { class: 'mut' }, 'Choose which email each person gets. Rules run top to bottom and the first match wins.'))),
       picker ? h('div', { class: 'stack' }, picker) : null,
-      h('div', { class: 'panel flush', style: null },
+      h('div', { class: 'panel flush' },
         rows.length ? rows : h('div', { class: 'empty' }, 'No rules yet. Everyone gets the main email.'),
         h('div', { class: 'rest' }, h('span', { class: 'w' }, 'Otherwise, send'), h('span', {}, 'the main email “' + f.subject + '”'),
           h('button', { class: 'btn sm', onclick: () => { view = 'forms'; showView(); } }, 'Edit main email'))),
@@ -443,6 +445,109 @@
     hv.inc.replaceChildren(...(incidents.length ? incidents.map((i) => h('tr', {},
       h('td', { class: 't' }, fmtDay(i.started)), h('td', {}, labels[i.check] || i.check), h('td', {}, i.detail), h('td', {}, i.ended ? fmtDur(i.ended - i.started) : 'Still down')))
       : [h('tr', {}, h('td', { colspan: '4', class: 'mut' }, 'No problems so far.'))]));
+  }
+
+
+  // ---- plugins ----
+  const PERM = { 'read:answers': 'Read each person’s answers', 'modify:email': 'Change the subject and message before it is sent (never the recipient)', attach: 'Add attachments to the email' };
+  const HK = { onResponse: 'When a response arrives', beforeSend: 'Before each email is sent', afterSend: 'After each email is sent' };
+  const permText = (p) => p.startsWith('net:') ? 'Send data to ' + p.slice(4) : (PERM[p] || p);
+  const PSTAT = { ok: ['Approved', 's-sent', 'ok'], new: ['Needs approval', 's-skipped', 'skip'], changed: ['Changed, approval removed', 's-failed', 'bad'] };
+  const SAMPLE = '// permissions: read:answers\nfunction onResponse(ctx) {\n  log(\'New response from \' + ctx.answers.Name);\n}';
+  const pv = { list: [], cur: null, edit: null, adding: false, loaded: false };
+
+  async function loadPlugins() {
+    try { pv.list = await api('/api/plugins'); } catch (_) { return; }
+    pv.loaded = true; drawPlugins();
+  }
+  const permList = (perms) => h('ul', { class: 'perm' }, perms.map((x) => h('li', { class: x.startsWith('net:') ? 'risk' : '' }, permText(x), x.startsWith('net:') ? ' (your data leaves this computer)' : '')));
+
+  function drawPlugins() {
+    const rows = pv.list.map((p) => {
+      const [label, cls, ic] = PSTAT[p.status];
+      const sw = h('input', { type: 'checkbox', 'aria-label': 'Turn on ' + p.name, checked: p.enabled, disabled: p.status !== 'ok' });
+      sw.addEventListener('change', async () => {
+        try { await api('/api/plugins/' + p.id + '/enabled', { method: 'PUT', body: { enabled: sw.checked } }); toast(p.name + (sw.checked ? ' is on' : ' is off')); }
+        catch (e) { toast(e.message); }
+        loadPlugins();
+      });
+      return h('tr', {},
+        h('td', {}, h('b', {}, p.name), h('span', { class: 'why' }, p.description), p.lastError ? h('span', { class: 'why err' }, p.lastError) : null),
+        h('td', {}, p.hooks.map((x) => HK[x]).join(', ')),
+        h('td', {}, permList(p.permissions)),
+        h('td', {}, h('span', { class: 'pill ' + cls }, icon(ic), label)),
+        h('td', {}, h('label', { class: 'sw' }, sw)),
+        h('td', {}, h('button', { class: 'btn sm', onclick: () => { pv.cur = p.id; pv.adding = false; drawPlugins(); $('#prev') && $('#prev').scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } }, 'Review')));
+    });
+    $('#plugins').replaceChildren(...[
+      h('div', { class: 'head' }, h('div', {}, h('h1', { id: 'h-plug' }, 'Plugins'),
+        h('p', { class: 'mut' }, 'For developers. A plugin is a small script that runs when a response arrives or an email is sent. Most people never need one.')),
+        h('button', { class: 'btn pri', onclick: () => { pv.adding = !pv.adding; pv.edit = null; pv.cur = null; drawPlugins(); const n = $('#pname'); if (n) n.focus(); } }, 'Add a plugin')),
+      h('p', { class: 'mut pnote' }, 'Plugins run in a sandbox and can only do what they list. They can’t read your files, passwords or Google sign-in, and they can never change who an email goes to. Nobody reviews them for you: you approve each one yourself, and any change to the code removes that approval.'),
+      pv.adding ? pluginForm() : null,
+      h('div', { class: 'panel scroll' }, pv.list.length
+        ? h('table', {}, h('thead', {}, h('tr', {}, ['Plugin', 'When it runs', 'What it can do', 'Status', 'On', ''].map((t) => h('th', {}, t)))), h('tbody', {}, rows))
+        : h('div', { class: 'empty' }, 'No plugins yet.')),
+      pv.cur !== null ? reviewPanel() : null].filter(Boolean));
+  }
+
+  function pluginForm() {
+    const editing = pv.edit !== null ? pv.list.find((p) => p.id === pv.edit) : null;
+    const name = h('input', { type: 'text', id: 'pname', value: editing ? editing.name : '', maxlength: '80', 'aria-describedby': 'e-name' });
+    const code = h('textarea', { class: 'code', id: 'pcode', spellcheck: 'false', 'aria-describedby': 'e-code' }, editing ? editing.code : SAMPLE);
+    const eName = h('p', { class: 'err', id: 'e-name', hidden: true }), eCode = h('p', { class: 'err', id: 'e-code', hidden: true });
+    const btn = h('button', { class: 'btn pri' }, editing ? 'Save changes' : 'Add plugin');
+    btn.addEventListener('click', () => busy(btn, 'Saving…', async () => {
+      eName.hidden = eCode.hidden = true; name.removeAttribute('aria-invalid'); code.removeAttribute('aria-invalid');
+      try {
+        const body = { name: name.value, code: code.value };
+        const r = editing ? await api('/api/plugins/' + editing.id, { method: 'PUT', body }) : await api('/api/plugins', { method: 'POST', body });
+        pv.adding = false; pv.edit = null; await loadPlugins(); pv.cur = r.id; drawPlugins();
+        toast(editing ? 'Saved. Approval was removed, so review it again' : 'Added. It will not run until you approve it');
+      } catch (e) {
+        const el = /name/i.test(e.message) && !/permission|function/i.test(e.message) ? eName : eCode;
+        el.textContent = e.message; el.hidden = false; (el === eName ? name : code).setAttribute('aria-invalid', 'true');
+      }
+    }));
+    return h('div', { class: 'panel acard pwide' },
+      h('label', { class: 'f' }, 'Name', name), eName,
+      h('label', { class: 'f' }, 'Plugin code', h('span', { class: 'help' }, 'The first line lists what it may do, for example // permissions: read:answers, attach'), code), eCode,
+      h('div', { class: 'row' }, btn, h('button', { class: 'btn', onclick: () => { pv.adding = false; pv.edit = null; drawPlugins(); } }, 'Cancel')));
+  }
+
+  function reviewPanel() {
+    const p = pv.list.find((x) => x.id === pv.cur); if (!p) return null;
+    const lines = p.code.split('\n');
+    const old = p.approvedCode ? p.approvedCode.split('\n') : null;
+    const oldSet = new Set(old || []), newSet = new Set(lines);
+    const code = h('pre', { class: 'code', tabindex: '0', 'aria-label': 'Plugin code' });
+    if (old) { // show what changed since approval: removed lines in red, new lines in green
+      old.filter((l) => !newSet.has(l)).forEach((l) => code.append(h('span', { class: 'del' }, '− ' + l)));
+      lines.forEach((l) => code.append(h('span', { class: oldSet.has(l) ? '' : 'add' }, (oldSet.has(l) ? '  ' : '+ ') + l)));
+    } else lines.forEach((l) => code.append(h('span', {}, '  ' + l)));
+    const read = h('input', { type: 'checkbox', id: 'pread' });
+    const approve = h('button', { class: 'btn pri', disabled: true }, 'Approve this code');
+    read.addEventListener('change', () => { approve.disabled = !read.checked; });
+    approve.addEventListener('click', () => busy(approve, 'Approving…', async () => {
+      await api('/api/plugins/' + p.id + '/approve', { method: 'POST', body: { fingerprint: p.fingerprint } });
+      await loadPlugins(); toast('Approved. Fingerprint saved: ' + p.fingerprint.slice(0, 16));
+    }));
+    const reject = h('button', { class: 'btn' }, 'Reject');
+    reject.addEventListener('click', () => busy(reject, 'Rejecting…', async () => { await api('/api/plugins/' + p.id + '/reject', { method: 'POST' }); await loadPlugins(); toast('Rejected. This plugin will not run'); }));
+    const del = h('button', { class: 'btn danger' }, 'Delete');
+    del.addEventListener('click', () => busy(del, 'Deleting…', async () => {
+      if (!confirm('Delete “' + p.name + '”?')) return;
+      await api('/api/plugins/' + p.id, { method: 'DELETE' }); pv.cur = null; await loadPlugins(); }));
+    const desc = p.status === 'changed' ? 'The code changed after you approved it, so approval was removed. Check the highlighted lines.'
+      : p.status === 'new' ? 'You have not approved this plugin yet. It will not run until you do.' : 'Approved. Fingerprint ' + p.fingerprint.slice(0, 16) + '.';
+    return h('div', { class: 'panel acard pwide mt20', id: 'prev' },
+      h('div', {}, h('h2', {}, p.name), h('p', { class: 'mut mt6' }, desc)),
+      h('div', {}, h('h3', { class: 'mb6' }, 'This plugin can'), permList(p.permissions)),
+      h('div', {}, h('h3', { class: 'mb6' }, 'Code'), code, h('p', { class: 'mut small' }, 'SHA-256 fingerprint of this code: ' + p.fingerprint.slice(0, 16) + '…')),
+      p.status === 'ok' ? null : h('label', { class: 'chk', for: 'pread' }, read, 'I read this code and I trust whoever wrote it'),
+      h('div', { class: 'foot' },
+        h('span', { class: 'row' }, h('button', { class: 'btn', onclick: () => { pv.cur = null; drawPlugins(); } }, 'Close'), h('button', { class: 'btn', onclick: () => { pv.edit = p.id; pv.adding = true; drawPlugins(); } }, 'Edit code'), del),
+        h('span', { class: 'row' }, reject, p.status === 'ok' ? null : approve)));
   }
 
   // ---- activity ----

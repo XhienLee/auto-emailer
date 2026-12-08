@@ -100,3 +100,36 @@ On first launch (or from Forms → Guided setup) Auto Emailer walks you through 
 ## Fonts
 
 Bricolage Grotesque and Figtree (SIL Open Font License 1.1, from Google Fonts) are bundled in `web/fonts/` so the app makes no outside requests.
+
+## Pages
+
+- **Activity**: every reply sent, failed or skipped, with Resend and Export CSV.
+- **Forms**: each form's main email.
+- **Rules**: send a different email depending on an answer ("If Plan is Premium, send the VIP email"). Rules run top to bottom and the first match wins. Anyone who matches none gets the form's main email.
+- **Health**: four self-checks (Google sign-in, reading your form, sending email, saved data) with 90-day uptime bars, recent problems, and optional email alerts. A check is marked down only after several failures in a row.
+- **Plugins** (for developers): small scripts in a sandbox. See below.
+
+## Plugins
+
+A plugin is JavaScript with a first line that lists what it may do, and one or more hook functions:
+
+```js
+// permissions: read:answers, modify:email, attach, net:hooks.slack.com
+function beforeSend(ctx) {
+  ctx.email.subject = "Welcome, " + ctx.answers.Name;
+  ctx.email.attach("welcome.txt", "Hello " + ctx.answers.Name);
+}
+function afterSend(ctx) {
+  http.post("https://hooks.slack.com/services/...", { text: ctx.answers.Name + " signed up" });
+}
+```
+
+Hooks: `onResponse`, `beforeSend`, `afterSend`. Permissions: `read:answers`, `modify:email` (subject and message only), `attach` (text files up to 1 MB, 5 per email), `net:domain.com` (HTTPS POST to that exact domain).
+
+What keeps this safe:
+- The plugin runs in a bare JavaScript engine with no files, no environment and no Google sign-in.
+- A plugin can never change who an email is sent to.
+- Each run stops after 2 seconds. A plugin that fails never blocks an email and its changes are dropped.
+- Network calls go only to the approved domains, over HTTPS, never to this computer or private addresses.
+- Nothing runs until you read the code and approve it. Approval is tied to the code's SHA-256 fingerprint, so any edit removes it.
+- A plugin can still use up memory, and you are trusting whatever code you approve to see the answers you gave it permission to read.
