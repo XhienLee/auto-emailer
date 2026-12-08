@@ -158,3 +158,33 @@ func TestSettingsAndAccount(t *testing.T) {
 		t.Fatal("account not cleared")
 	}
 }
+
+func TestRulesReplaceKeepOrderAndCascade(t *testing.T) {
+	s := newStore(t)
+	f := addForm(t, s)
+	if rs, err := s.Rules(f.ID); err != nil || rs == nil || len(rs) != 0 {
+		t.Fatalf("want empty non-nil slice, got %v %v", rs, err)
+	}
+	in := []Rule{{QuestionID: "q1", Op: "is", Value: "a", Subject: "s1", Body: "b1"}, {QuestionID: "q1", Op: "contains", Value: "b", Subject: "s2", Body: "b2"}}
+	if err := s.SetRules(f.ID, in); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetRules(f.ID, []Rule{in[1], in[0]}); err != nil {
+		t.Fatal(err)
+	}
+	rs, _ := s.Rules(f.ID)
+	if len(rs) != 2 || rs[0].Subject != "s2" || rs[1].Subject != "s1" {
+		t.Fatalf("order not kept: %+v", rs)
+	}
+	if err := s.SetRules(999, nil); err != ErrNotFound {
+		t.Fatalf("want ErrNotFound, got %v", err)
+	}
+	if err := s.DeleteForm(f.ID); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM rules`).Scan(&n)
+	if n != 0 {
+		t.Fatalf("rules should be deleted with the form, %d left", n)
+	}
+}

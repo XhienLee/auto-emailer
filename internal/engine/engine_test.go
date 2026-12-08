@@ -190,3 +190,33 @@ func TestPrepareTestSendsToOwner(t *testing.T) {
 		t.Fatalf("got %+v skip=%q", p, skip)
 	}
 }
+
+func TestRulesPickFirstMatchAndFallBack(t *testing.T) {
+	j := &store.Job{
+		Subject: "main", Body: "main body",
+		Rules: []store.Rule{
+			{QuestionID: "p", Op: "is", Value: "premium", Subject: "vip", Body: "vip body"},
+			{QuestionID: "c", Op: "contains", Value: "manila", Subject: "mnl", Body: "mnl body"},
+			{QuestionID: "p", Op: "isnot", Value: "standard", Subject: "notstd", Body: "x"},
+		},
+		Answers: map[string]string{"p": " Premium ", "c": "Quezon"},
+	}
+	if s, _ := PickEmail(j); s != "vip" {
+		t.Fatalf("want vip (case and spaces ignored), got %q", s)
+	}
+	j.Answers = map[string]string{"p": "Standard", "c": "Metro Manila"}
+	if s, _ := PickEmail(j); s != "mnl" {
+		t.Fatalf("want mnl, got %q", s)
+	}
+	j.Answers = map[string]string{"p": "Standard", "c": "Cebu"}
+	if s, _ := PickEmail(j); s != "main" {
+		t.Fatalf("want main fallback, got %q", s)
+	}
+	j.Answers = map[string]string{"p": "Basic, Premium"}
+	if s, _ := PickEmail(j); s != "vip" {
+		t.Fatalf("multiple choice should match one choice, got %q", s)
+	}
+	if MatchRule(store.Rule{QuestionID: "p", Op: "is", Value: ""}, "") {
+		t.Fatal("an empty value must never match")
+	}
+}

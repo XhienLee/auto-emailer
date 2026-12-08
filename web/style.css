@@ -104,3 +104,18 @@ td.t{font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--mut)}
 .themebtn:hover{background:var(--ac-t);color:var(--ink)}.themebtn:focus-visible{outline:2px solid var(--ac);outline-offset:2px}
 .themefloat{position:fixed;top:12px;right:16px;z-index:5}
 @media (max-width:860px){.wiz{grid-template-columns:1fr}.steps{grid-auto-flow:column;overflow-x:auto}.steps li span{display:none}.steps li.on span{display:inline}.two{grid-template-columns:1fr}}
+
+/* rules */
+.rule{display:grid;gap:12px;padding:16px 18px;border-bottom:1px solid var(--line)}
+.rule:last-of-type{border-bottom:0}
+.rline{display:grid;grid-template-columns:auto minmax(120px,1.2fr) auto minmax(120px,1.2fr);gap:10px;align-items:center}
+.rline select.cond{width:auto;min-width:120px}
+.rline .w{font-weight:600;color:var(--mut)}
+.rtools{display:flex;gap:6px;flex-wrap:wrap}
+.rule details{border:1px solid var(--line);border-radius:10px;padding:0 14px}
+.rule summary{min-height:44px;display:flex;align-items:center;cursor:pointer;font-weight:600}
+.rule details[open] summary{border-bottom:1px solid var(--line);margin-bottom:12px}
+.rule details>div{display:grid;gap:12px;padding-bottom:14px}
+.rest{padding:14px 18px;background:var(--bg);border-radius:0 0 14px 14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.rest .w{font-weight:600;color:var(--mut)}
+@media (max-width:860px){.rline{grid-template-columns:1fr}}

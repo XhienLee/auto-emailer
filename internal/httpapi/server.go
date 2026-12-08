@@ -45,6 +45,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/forms/{id}", s.updateForm)
 	mux.HandleFunc("DELETE /api/forms/{id}", s.deleteForm)
 	mux.HandleFunc("POST /api/forms/{id}/test", s.testSend)
+	mux.HandleFunc("PUT /api/forms/{id}/rules", s.setRules)
 
 	mux.HandleFunc("GET /api/sends", s.listSends)
 	mux.HandleFunc("POST /api/sends/{id}/resend", s.resend)
@@ -280,6 +281,7 @@ func (s *Server) addForm(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "Could not save the form.")
 		return
 	}
+	f.Rules = []store.Rule{}
 	writeJSON(w, 201, formDTO{Form: *f, Ready: f.RecipientQ != ""})
 }
 
@@ -434,4 +436,77 @@ func (s *Server) resend(w http.ResponseWriter, r *http.Request) {
 	}
 	s.Worker.Notify()
 	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// ---- rules ----
+
+const maxRules = 20
+
+func (s *Server) setRules(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r)
+	if !ok {
+		writeErr(w, 400, "Bad form id.")
+		return
+	}
+	var in struct {
+		Rules []store.Rule `json:"rules"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	f, err := s.Store.Form(id)
+	if err != nil {
+		writeErr(w, 404, "Form not found.")
+		return
+	}
+	if len(in.Rules) > maxRules {
+		writeErr(w, 400, "A form can have up to 20 rules.")
+		return
+	}
+	titles := map[string]bool{}
+	qids := map[string]bool{}
+	for _, q := range f.Questions {
+		titles[strings.ToLower(q.Title)] = true
+		qids[q.ID] = true
+	}
+	for i := range in.Rules {
+		ru := &in.Rules[i]
+		n := strconv.Itoa(i + 1)
+		if !qids[ru.QuestionID] {
+			writeErr(w, 400, "Rule "+n+": choose a question.")
+			return
+		}
+		switch ru.Op {
+		case "is", "isnot", "contains":
+		default:
+			writeErr(w, 400, "Rule "+n+": choose is, is not or contains.")
+			return
+		}
+		ru.Value = strings.TrimSpace(ru.Value)
+		if ru.Value == "" || len(ru.Value) > 200 {
+			writeErr(w, 400, "Rule "+n+": type the answer to match, for example Premium.")
+			return
+		}
+		ru.Subject = engine.CleanHeader(ru.Subject)
+		if ru.Subject == "" {
+			writeErr(w, 400, "Rule "+n+": the subject cannot be empty.")
+			return
+		}
+		if len(ru.Body) > 10000 || strings.TrimSpace(ru.Body) == "" {
+			writeErr(w, 400, "Rule "+n+": the message must have some text and be under 10,000 characters.")
+			return
+		}
+		for _, t := range append(engine.Tokens(ru.Subject), engine.Tokens(ru.Body)...) {
+			if !titles[strings.ToLower(t)] {
+				writeErr(w, 400, "Rule "+n+": {{"+t+"}} does not match a question on the form.")
+				return
+			}
+		}
+	}
+	if err := s.Store.SetRules(id, in.Rules); err != nil {
+		writeErr(w, 500, "Could not save the rules.")
+		return
+	}
+	rules, _ := s.Store.Rules(id)
+	writeJSON(w, 200, map[string]any{"rules": rules})
 }

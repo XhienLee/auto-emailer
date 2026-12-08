@@ -72,12 +72,13 @@
     $('#app').replaceChildren(makeThemeBtn(), h('div', { class: 'app', id: 'shell' },
       h('nav', { class: 'rail', 'aria-label': 'Main' },
         h('div', { class: 'brand' }, icon('mail'), 'Auto Emailer'),
-        navBtn('activity', 'act', 'Activity'), navBtn('forms', 'form', 'Forms'), 
+        navBtn('activity', 'act', 'Activity'), navBtn('forms', 'form', 'Forms'), navBtn('rules', 'rule', 'Rules'), 
         h('div', { class: 'status', id: 'status' })),
       h('main', {},
         h('div', { id: 'banner' }),
         h('section', { id: 'setup', hidden: true, 'aria-labelledby': 'h-setup' }),
         h('section', { id: 'forms', hidden: true, 'aria-labelledby': 'h-forms' }),
+        h('section', { id: 'rules', hidden: true, 'aria-labelledby': 'h-rules' }),
         h('section', { id: 'activity', hidden: true, 'aria-labelledby': 'h-act' }))));
   }
   function navBtn(v, ic, label) {
@@ -89,6 +90,7 @@
     $('#setup').hidden = view !== 'setup';
     document.querySelectorAll('.nav').forEach((n) => { if (n.dataset.view === view) n.setAttribute('aria-current', 'page'); else n.removeAttribute('aria-current'); });
     $('#forms').hidden = view !== 'forms';
+    $('#rules').hidden = view !== 'rules';
     $('#activity').hidden = view !== 'activity';
   }
 
@@ -316,6 +318,72 @@
       h('div', { class: 'row' }, save, test, del));
   }
 
+
+  // ---- rules ----
+  const OPS = [['is', 'is'], ['isnot', 'is not'], ['contains', 'contains']];
+  const rd = { formId: null, list: [], key: '', dirty: false };
+  const blankRule = (f) => ({ questionId: f.questions[0] ? f.questions[0].id : '', op: 'is', value: '', subject: f.subject, body: f.body });
+
+  function renderRules(force) {
+    if (!S.connected) return;
+    if (!S.forms.length) { rd.key = ''; $('#rules').replaceChildren(h('div', { class: 'head' }, h('div', {}, h('h1', { id: 'h-rules' }, 'Rules'))), h('div', { class: 'panel' }, h('div', { class: 'empty' }, 'Add a form first. Then you can send different emails depending on the answers.'))); return; }
+    if (!S.forms.some((f) => f.id === rd.formId)) { rd.formId = S.forms[0].id; force = true; }
+    const f = S.forms.find((x) => x.id === rd.formId);
+    const key = rd.formId + '|' + S.forms.map((x) => x.id + ':' + x.questions.length).join(',');
+    // Never rebuild while the person has unsaved edits; the 5-second refresh must not wipe them.
+    if (!force && (rd.dirty || key === rd.key)) return;
+    rd.key = key; rd.dirty = false; rd.list = f.rules.map((r) => ({ ...r }));
+    drawRules(f);
+  }
+
+  function drawRules(f) {
+    const box = $('#rules');
+    const picker = S.forms.length > 1 ? h('label', { class: 'f' }, 'Form', h('select', { 'aria-label': 'Form', onchange: (e) => { rd.formId = Number(e.target.value); renderRules(true); } },
+      S.forms.map((x) => h('option', { value: x.id, selected: x.id === rd.formId }, x.title)))) : null;
+    const mark = () => { rd.dirty = true; };
+    const rows = rd.list.map((r, i) => ruleRow(f, r, i, mark));
+    const err = h('p', { class: 'err', role: 'alert', hidden: true });
+    const save = h('button', { class: 'btn pri' }, 'Save rules');
+    save.addEventListener('click', () => busy(save, 'Saving…', async () => {
+      err.hidden = true;
+      for (const [i, r] of rd.list.entries()) if (!r.value.trim()) { err.textContent = 'Rule ' + (i + 1) + ': type the answer to match, for example Premium.'; err.hidden = false; return; }
+      try {
+        await api('/api/forms/' + f.id + '/rules', { method: 'PUT', body: { rules: rd.list.map(({ questionId, op, value, subject, body }) => ({ id: 0, questionId, op, value, subject, body })) } });
+        rd.dirty = false; formsKey = ''; await refresh(); renderRules(true); toast('Rules saved. They apply to the next response');
+      } catch (e) { err.textContent = e.message; err.hidden = false; }
+    }));
+    const add = h('button', { class: 'btn', onclick: () => { rd.list.push(blankRule(f)); mark(); drawRules(f); const last = $('#rules .rule:last-of-type input[type=text]'); if (last) last.focus(); } }, 'Add a rule');
+    box.replaceChildren(...[
+      h('div', { class: 'head' }, h('div', {}, h('h1', { id: 'h-rules' }, 'Rules'), h('p', { class: 'mut' }, 'Choose which email each person gets. Rules run top to bottom and the first match wins.'))),
+      picker ? h('div', { class: 'stack' }, picker) : null,
+      h('div', { class: 'panel flush', style: null },
+        rows.length ? rows : h('div', { class: 'empty' }, 'No rules yet. Everyone gets the main email.'),
+        h('div', { class: 'rest' }, h('span', { class: 'w' }, 'Otherwise, send'), h('span', {}, 'the main email “' + f.subject + '”'),
+          h('button', { class: 'btn sm', onclick: () => { view = 'forms'; showView(); } }, 'Edit main email'))),
+      err,
+      h('div', { class: 'row' }, add, save)].filter(Boolean));
+  }
+
+  function ruleRow(f, r, i, mark) {
+    const q = h('select', { 'aria-label': 'Question' }, f.questions.map((x) => h('option', { value: x.id, selected: x.id === r.questionId }, x.title)));
+    const op = h('select', { class: 'cond', 'aria-label': 'Condition' }, OPS.map(([v, l]) => h('option', { value: v, selected: v === r.op }, l)));
+    const val = h('input', { type: 'text', 'aria-label': 'Answer', value: r.value, maxlength: '200', placeholder: 'For example Premium' });
+    const sub = h('input', { type: 'text', value: r.subject, maxlength: '200', 'aria-label': 'Subject for this rule' });
+    const body = h('textarea', { 'aria-label': 'Message for this rule' }, r.body);
+    q.addEventListener('change', () => { r.questionId = q.value; mark(); }); op.addEventListener('change', () => { r.op = op.value; mark(); });
+    val.addEventListener('input', () => { r.value = val.value; mark(); }); sub.addEventListener('input', () => { r.subject = sub.value; mark(); }); body.addEventListener('input', () => { r.body = body.value; mark(); });
+    const chips = f.questions.map((x) => h('button', { class: 'chip', type: 'button', onclick: () => { body.setRangeText('{{' + x.title + '}}', body.selectionStart, body.selectionEnd, 'end'); body.focus(); r.body = body.value; mark(); } }, x.title));
+    const move = (d) => () => { const j = i + d; if (j < 0 || j >= rd.list.length) return; [rd.list[i], rd.list[j]] = [rd.list[j], rd.list[i]]; mark(); drawRules(f); };
+    return h('div', { class: 'rule' },
+      h('div', { class: 'rline' }, h('span', { class: 'w' }, 'If'), q, op, val),
+      h('details', {}, h('summary', {}, 'Email sent for this rule'),
+        h('div', {}, h('label', { class: 'f' }, 'Subject', sub), h('label', { class: 'f' }, 'Message', body), h('div', { class: 'chips' }, h('span', { class: 'mut' }, 'Insert an answer:'), chips))),
+      h('div', { class: 'rtools' },
+        h('button', { class: 'btn sm', disabled: i === 0, 'aria-label': 'Move rule ' + (i + 1) + ' up', onclick: move(-1) }, 'Move up'),
+        h('button', { class: 'btn sm', disabled: i === rd.list.length - 1, 'aria-label': 'Move rule ' + (i + 1) + ' down', onclick: move(1) }, 'Move down'),
+        h('button', { class: 'btn sm danger', 'aria-label': 'Remove rule ' + (i + 1), onclick: () => { rd.list.splice(i, 1); mark(); drawRules(f); } }, 'Remove')));
+  }
+
   // ---- activity ----
   const SI = { sent: 'ok', failed: 'bad', skipped: 'skip', pending: 'clock', sending: 'clock' };
   const startOfToday = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime() / 1000; };
@@ -370,7 +438,7 @@
   async function refresh() {
     try { S = await api('/api/status'); sends = S.connected ? await api('/api/sends?limit=200') : []; }
     catch (_) { return; }
-    renderTop(); renderForms(); renderActivity(); showView(); renderSetup();
+    renderTop(); renderForms(); renderActivity(); renderRules(); showView(); renderSetup();
   }
 
   if (!sessionStorage.getItem(TK)) { document.addEventListener('DOMContentLoaded', () => fatal('Open Auto Emailer from the app so it can give this tab its key.')); return; }

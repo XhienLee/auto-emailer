@@ -44,13 +44,14 @@ func Prepare(j *store.Job, from string, now time.Time) (Prepared, string) {
 	}
 	ident := func(s string) string { return s }
 
-	subject := CleanHeader(Render(j.Subject, ident, CleanHeader, lookup))
+	tplSubject, tplBody := PickEmail(j)
+	subject := CleanHeader(Render(tplSubject, ident, CleanHeader, lookup))
 	if subject == "" {
 		subject = "Thanks for your response"
 	}
-	text := Render(j.Body, CleanText, CleanText, lookup)
+	text := Render(tplBody, CleanText, CleanText, lookup)
 	htmlBody := `<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5">` +
-		Render(j.Body, HTMLText, HTMLText, lookup) + `</div>`
+		Render(tplBody, HTMLText, HTMLText, lookup) + `</div>`
 
 	return Prepared{
 		Msg: Message{
@@ -74,4 +75,37 @@ func PrepareTest(f *store.Form, own string, now time.Time) (Prepared, string) {
 		Subject: "[Test] " + f.Subject, Body: f.Body, Answers: answers,
 	}
 	return Prepare(j, own, now)
+}
+
+// MatchRule reports whether one answer satisfies a rule. Comparison ignores case and surrounding spaces.
+// A multiple-choice answer arrives as "A, B", so "is" matches if any one choice equals the value.
+func MatchRule(r store.Rule, answer string) bool {
+	a := strings.ToLower(strings.TrimSpace(answer))
+	v := strings.ToLower(strings.TrimSpace(r.Value))
+	if v == "" {
+		return false
+	}
+	switch r.Op {
+	case "contains":
+		return strings.Contains(a, v)
+	case "is", "isnot":
+		is := a == v
+		for _, part := range strings.Split(a, ",") {
+			if strings.TrimSpace(part) == v {
+				is = true
+			}
+		}
+		return is == (r.Op == "is")
+	}
+	return false
+}
+
+// PickEmail returns the subject and body to use: the first matching rule's, else the form's main email.
+func PickEmail(j *store.Job) (subject, body string) {
+	for _, r := range j.Rules {
+		if MatchRule(r, j.Answers[r.QuestionID]) {
+			return r.Subject, r.Body
+		}
+	}
+	return j.Subject, j.Body
 }

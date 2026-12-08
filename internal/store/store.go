@@ -35,6 +35,18 @@ type Form struct {
 	Questions  []Question `json:"questions"`
 	Subject    string     `json:"subject"`
 	Body       string     `json:"body"`
+	Rules      []Rule     `json:"rules"`
+}
+
+// Rule sends a different email when one answer matches. Rules run in order and the first match wins;
+// a response that matches none gets the form's main email.
+type Rule struct {
+	ID         int64  `json:"id"`
+	QuestionID string `json:"questionId"`
+	Op         string `json:"op"` // is, isnot, contains
+	Value      string `json:"value"`
+	Subject    string `json:"subject"`
+	Body       string `json:"body"`
 }
 
 // Incoming is one new response fetched from Google.
@@ -54,6 +66,7 @@ type Job struct {
 	Questions  []Question
 	Subject    string
 	Body       string
+	Rules      []Rule
 	Answers    map[string]string
 }
 
@@ -84,6 +97,15 @@ CREATE TABLE IF NOT EXISTS forms(
 CREATE TABLE IF NOT EXISTS templates(
   id INTEGER PRIMARY KEY,
   form_id INTEGER NOT NULL UNIQUE REFERENCES forms(id) ON DELETE CASCADE,
+  subject TEXT NOT NULL,
+  body_text TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS rules(
+  id INTEGER PRIMARY KEY,
+  form_id INTEGER NOT NULL REFERENCES forms(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL,
+  question_id TEXT NOT NULL,
+  op TEXT NOT NULL,
+  value TEXT NOT NULL,
   subject TEXT NOT NULL,
   body_text TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS responses(
@@ -233,7 +255,60 @@ func (s *Store) Forms() ([]Form, error) {
 		}
 		out = append(out, *f)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	for i := range out {
+		if out[i].Rules, err = s.Rules(out[i].ID); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// Rules returns a form's rules in the order they run (never nil, so it encodes as []).
+func (s *Store) Rules(formID int64) ([]Rule, error) {
+	rows, err := s.db.Query(`SELECT id,question_id,op,value,subject,body_text FROM rules WHERE form_id=? ORDER BY position`, formID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Rule{}
+	for rows.Next() {
+		var r Rule
+		if err := rows.Scan(&r.ID, &r.QuestionID, &r.Op, &r.Value, &r.Subject, &r.Body); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
 	return out, rows.Err()
+}
+
+// SetRules replaces all of a form's rules at once, keeping the given order.
+func (s *Store) SetRules(formID int64, rules []Rule) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var one int
+	if err := tx.QueryRow(`SELECT 1 FROM forms WHERE id=?`, formID).Scan(&one); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM rules WHERE form_id=?`, formID); err != nil {
+		return err
+	}
+	for i, r := range rules {
+		if _, err := tx.Exec(`INSERT INTO rules(form_id,position,question_id,op,value,subject,body_text) VALUES(?,?,?,?,?,?,?)`,
+			formID, i, r.QuestionID, r.Op, r.Value, r.Subject, r.Body); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) Form(id int64) (*Form, error) {
@@ -241,6 +316,10 @@ func (s *Store) Form(id int64) (*Form, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
+	if err != nil {
+		return nil, err
+	}
+	f.Rules, err = s.Rules(f.ID)
 	return f, err
 }
 
@@ -351,6 +430,9 @@ func (s *Store) LoadJob(sendID int64) (*Job, error) {
 	}
 	if j.Answers == nil {
 		j.Answers = map[string]string{}
+	}
+	if j.Rules, err = s.Rules(j.FormID); err != nil {
+		return nil, err
 	}
 	return &j, nil
 }
