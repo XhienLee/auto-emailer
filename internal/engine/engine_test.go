@@ -220,3 +220,21 @@ func TestRulesPickFirstMatchAndFallBack(t *testing.T) {
 		t.Fatal("an empty value must never match")
 	}
 }
+
+func TestPrepareUsesTheCorrectedAddressButStillChecksIt(t *testing.T) {
+	job := func(override string) *store.Job {
+		return &store.Job{FormTitle: "W", RecipientQ: "e", Questions: []store.Question{{ID: "e", Title: "Email"}},
+			Subject: "Hi", Body: "Body", Answers: map[string]string{"e": "maya@gmial"}, ToOverride: override}
+	}
+	if p, skip := Prepare(job("maya@gmail.com"), "me@example.com", time.Now()); skip != "" || p.To != "maya@gmail.com" || p.Msg.To != "maya@gmail.com" {
+		t.Fatalf("corrected address: %+v skip=%q", p, skip)
+	}
+	if _, skip := Prepare(job(""), "me@example.com", time.Now()); skip == "" {
+		t.Fatal("without a correction the bad address is still skipped")
+	}
+	for _, bad := range []string{"a@b.co\r\nBcc: x@y.co", "a@b.co, c@d.co", "<a@b.co>", "nobody"} {
+		if _, skip := Prepare(job(bad), "me@example.com", time.Now()); skip == "" {
+			t.Errorf("unsafe correction %q must be refused", bad)
+		}
+	}
+}

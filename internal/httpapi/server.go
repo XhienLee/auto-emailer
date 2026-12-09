@@ -83,6 +83,7 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /api/sends", s.listSends)
 	mux.HandleFunc("POST /api/sends/{id}/resend", s.resend)
+	mux.HandleFunc("POST /api/sends/{id}/resend-to", s.resendTo)
 	return mux
 }
 
@@ -514,6 +515,43 @@ func (s *Server) resend(w http.ResponseWriter, r *http.Request) {
 	}
 	s.Worker.Notify()
 	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// resendTo fixes the address of a failed or skipped email and sends it again.
+func (s *Server) resendTo(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r)
+	if !ok {
+		writeErr(w, 400, "Bad id.")
+		return
+	}
+	var in struct {
+		To string `json:"to"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	addr, err := engine.ValidateRecipient(in.To)
+	switch {
+	case errors.Is(err, engine.ErrNoRecipient):
+		writeErr(w, 400, "Type the email address to send to.")
+		return
+	case err != nil:
+		writeErr(w, 400, "That does not look like one email address. It should look like name@example.com.")
+		return
+	}
+	done, err := s.Store.ResendTo(id, addr)
+	if err != nil {
+		writeErr(w, 500, "Could not queue that email again.")
+		return
+	}
+	if !done {
+		writeErr(w, 409, "Only emails that failed or were skipped can be fixed. One that was already sent is never sent twice.")
+		return
+	}
+	if s.Worker != nil {
+		s.Worker.Notify()
+	}
+	writeJSON(w, 200, map[string]string{"to": addr})
 }
 
 // ---- rules ----

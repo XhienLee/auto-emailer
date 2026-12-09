@@ -20,6 +20,7 @@
   }
 
   let S = null, sends = [], filter = 'all', formsKey = '', view = null;
+  let fixing = { id: null, value: '' }; // the Activity row whose address is being corrected
   const wz = { step: 0, formId: null, subject: null, body: null, recipient: null, key: '' };
   const THEME = 'ae-theme';
   function applyTheme(t) { if (t) document.documentElement.setAttribute('data-theme', t); else document.documentElement.removeAttribute('data-theme'); }
@@ -930,22 +931,48 @@
     toast('Saved activity.csv to your Downloads folder');
   }
 
-  function renderActivity() {
+  function fixRow(r) {
+    const err = h('p', { class: 'err', role: 'alert', hidden: true });
+    const input = h('input', { type: 'text', inputmode: 'email', maxlength: '254', autocomplete: 'off', placeholder: 'name@example.com', value: fixing.value, 'aria-label': 'Correct email address' });
+    input.addEventListener('input', () => { fixing.value = input.value; input.removeAttribute('aria-invalid'); });
+    const go = h('button', { class: 'btn pri sm', type: 'button' }, 'Send to this address');
+    const close = () => { fixing = { id: null, value: '' }; renderActivity(true); };
+    go.addEventListener('click', () => busy(go, 'Sending…', async () => {
+      err.hidden = true;
+      try { const res = await api('/api/sends/' + r.id + '/resend-to', { method: 'POST', body: { to: input.value } }); fixing = { id: null, value: '' }; toast('Queued to send to ' + res.to); await refresh(); }
+      catch (e) { err.textContent = e.message; err.hidden = false; input.setAttribute('aria-invalid', 'true'); input.focus(); }
+    }));
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go.click(); } else if (e.key === 'Escape') close(); });
+    setTimeout(() => input.focus(), 0);
+    return h('tr', { class: 'fixrow' }, h('td', { colspan: '4' }, h('div', { class: 'fixbox' },
+      h('label', { class: 'f' }, r.status === 'skipped' ? 'This email was not sent. Type the correct address:' : 'Send this email to a different address:', input),
+      h('div', { class: 'row' }, go, h('button', { class: 'btn sm', type: 'button', onclick: close }, 'Cancel')), err)));
+  }
+
+  function renderActivity(force) {
     const a = $('#activity'); if (!S.connected) return;
+    if (fixing.id !== null && !force) return; // the 5-second refresh must not wipe an address being typed
     const t0 = startOfToday();
     const today = (k) => sends.filter((r) => r.status === k && r.updatedAt >= t0).length;
     const queued = sends.some((r) => r.status === 'pending' || r.status === 'sending');
     const kinds = ['all', 'sent', 'failed', 'skipped'].concat(queued ? ['pending'] : []);
     if (!kinds.includes(filter)) filter = 'all';
     const tabs = h('div', { class: 'tabs', role: 'tablist', 'aria-label': 'Filter by status' },
-      kinds.map((k) => h('button', { class: 'tab', role: 'tab', 'aria-selected': String(filter === k), onclick: () => { filter = k; renderActivity(); } }, k[0].toUpperCase() + k.slice(1))));
+      kinds.map((k) => h('button', { class: 'tab', role: 'tab', 'aria-selected': String(filter === k), onclick: () => { filter = k; fixing = { id: null, value: '' }; renderActivity(true); } }, k[0].toUpperCase() + k.slice(1))));
     const rows = sends.filter((r) => filter === 'all' || r.status === filter || (filter === 'pending' && r.status === 'sending'));
-    const body = rows.map((r) => h('tr', {},
-      h('td', { class: 't' }, fmt(r.updatedAt)),
-      h('td', {}, r.to || h('span', { class: 'mut' }, '(no email given)')),
-      h('td', {}, r.subject || h('span', { class: 'mut' }, 'None')),
-      h('td', {}, h('span', { class: 'pill s-' + r.status }, icon(SI[r.status] || 'clock'), r.status[0].toUpperCase() + r.status.slice(1)), r.error ? h('span', { class: 'why' }, r.error) : null),
-      h('td', {}, r.status === 'failed' ? h('button', { class: 'btn sm', onclick: (e) => busy(e.target, 'Sending…', async () => { await api('/api/sends/' + r.id + '/resend', { method: 'POST' }); toast('Queued to send again'); await refresh(); }) }, 'Resend') : null)));
+    const body = rows.flatMap((r) => {
+      const canFix = r.status === 'failed' || r.status === 'skipped';
+      const open = () => { fixing = { id: r.id, value: r.to && !r.to.endsWith('…') && r.status === 'failed' ? r.to : '' }; renderActivity(true); };
+      const tr = h('tr', {},
+        h('td', { class: 't' }, fmt(r.updatedAt)),
+        h('td', {}, r.to || h('span', { class: 'mut' }, '(no email given)'), r.fixedFrom ? h('span', { class: 'why' }, 'Address fixed. It was ' + r.fixedFrom) : null),
+        h('td', {}, r.subject || h('span', { class: 'mut' }, 'None')),
+        h('td', {}, h('span', { class: 'pill s-' + r.status }, icon(SI[r.status] || 'clock'), r.status[0].toUpperCase() + r.status.slice(1)), r.error ? h('span', { class: 'why' }, r.error) : null,
+          canFix ? h('div', { class: 'acts' },
+            r.status === 'failed' ? h('button', { class: 'btn sm', onclick: (e) => busy(e.target, 'Sending…', async () => { await api('/api/sends/' + r.id + '/resend', { method: 'POST' }); toast('Queued to send again'); await refresh(); }) }, 'Resend') : null,
+            h('button', { class: 'btn sm ghost', onclick: open }, 'Fix address')) : null));
+      return fixing.id === r.id ? [tr, fixRow(r)] : [tr];
+    });
     const pct = S.dailyLimit ? Math.min(100, Math.round(S.dailySent * 100 / S.dailyLimit)) : 0;
     const fill = h('i', {}); fill.style.width = pct + '%';
     const bar = h('div', { class: 'bar', role: 'progressbar', 'aria-valuenow': String(S.dailySent), 'aria-valuemin': '0', 'aria-valuemax': String(S.dailyLimit), 'aria-label': 'Emails sent today' }, fill);
@@ -962,7 +989,7 @@
         h('div', { class: 'meter' }, h('div', { class: 'top' }, h('span', {}, 'Daily sending limit'), h('span', {}, S.dailySent + ' of ' + S.dailyLimit)), bar)),
       tabs,
       h('div', { class: 'panel flush' }, rows.length
-        ? h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, ['Time', 'Sent to', 'Email', 'Status', ''].map((t) => h('th', {}, t)))), h('tbody', {}, body)))
+        ? h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, ['Time', 'Sent to', 'Email', 'Status'].map((t) => h('th', {}, t)))), h('tbody', {}, body)))
         : h('div', { class: 'empty' }, 'Nothing here. Replies show up as people fill in your form.')));
   }
 
