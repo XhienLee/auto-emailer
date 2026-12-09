@@ -18,7 +18,13 @@ Phase 1 covers: Google sign-in, adding a form, reading new responses, sending th
 go mod tidy          # downloads dependencies and writes go.sum
 go vet ./...
 go test ./...
-go build -o autoemailer ./cmd/autoemailer      # on Windows: -o autoemailer.exe
+go build -o autoemailer ./cmd/autoemailer
+```
+
+On Windows build with the `.exe` name instead:
+
+```
+go build -o autoemailer.exe ./cmd/autoemailer
 ```
 
 `go test` needs no internet and no Google account. It checks the template escaping, email header safety, recipient checks, the send queue, retries, the Google reply parsing (against fake servers) and the local-server security guard.
@@ -26,11 +32,13 @@ go build -o autoemailer ./cmd/autoemailer      # on Windows: -o autoemailer.exe
 ## 2. Get Google credentials (one time, about 10 minutes)
 
 1. Go to https://console.cloud.google.com and create a project.
-2. APIs & Services → Library: enable **Gmail API** and **Google Forms API**.
+2. APIs & Services → Library: enable **Gmail API** and **Google Forms API**. If you will use the "From Google Slides" PDF option, also enable **Google Drive API** and **Google Slides API**.
 3. APIs & Services → OAuth consent screen: choose **External**, fill in the app name and your email, then add these scopes:
    - `.../auth/gmail.send`
    - `.../auth/forms.body.readonly`
    - `.../auth/forms.responses.readonly`
+
+   For the Slides PDF option, the app asks for Drive access later, when you choose that option, so you do not need to add Drive scopes here. It asks only for `.../auth/drive.file` (files the app made itself). Full `.../auth/drive` is asked for only if you turn on the Advanced "use a deck I already have" link.
 
    Leave the app in **Testing** and add your own Google address under **Test users**.
 4. APIs & Services → Credentials → Create credentials → OAuth client ID → Application type **Desktop app**. Copy the client ID and client secret.
