@@ -221,3 +221,37 @@ func TestHealthNeedsConsecutiveFailuresAndRecovers(t *testing.T) {
 		t.Fatal("unknown check must be rejected")
 	}
 }
+
+func TestPPTXDefaultsKeepAndRemoveFile(t *testing.T) {
+	s := newStore(t)
+	f := addForm(t, s)
+	d, err := s.PPTX(f.ID)
+	if err != nil || d.Enabled || d.HasTemplate || d.Filename == "" || d.Placeholders == nil {
+		t.Fatalf("defaults: %+v %v", d, err)
+	}
+	file := []byte("PK-fake-pptx")
+	if err := s.SetPPTX(f.ID, PPTXDoc{Enabled: true, Filename: "Cert {{Name}}", Template: file, TemplateName: "a.pptx", Placeholders: []string{"Name"}}, false); err != nil {
+		t.Fatal(err)
+	}
+	// Changing only the settings must keep the stored file.
+	if err := s.SetPPTX(f.ID, PPTXDoc{Enabled: true, Filename: "Other"}, false); err != nil {
+		t.Fatal(err)
+	}
+	meta, _ := s.PPTX(f.ID)
+	full, _ := s.PPTXFile(f.ID)
+	if !meta.HasTemplate || meta.TemplateName != "a.pptx" || meta.Filename != "Other" || len(meta.Template) != 0 || string(full.Template) != string(file) || len(full.Placeholders) != 1 {
+		t.Fatalf("keep: meta=%+v full=%+v", meta, full)
+	}
+	if got, _ := s.Form(f.ID); !got.PPTX.HasTemplate || len(got.PPTX.Template) != 0 {
+		t.Fatalf("form listing must not carry the file: %+v", got.PPTX)
+	}
+	if err := s.SetPPTX(f.ID, PPTXDoc{Filename: "Other"}, true); err != nil {
+		t.Fatal(err)
+	}
+	if gone, _ := s.PPTX(f.ID); gone.HasTemplate || gone.Enabled || gone.TemplateName != "" || len(gone.Placeholders) != 0 {
+		t.Fatalf("remove must clear the file and turn the PDF off: %+v", gone)
+	}
+	if err := s.SetPPTX(999, PPTXDoc{Filename: "x"}, false); err != ErrNotFound {
+		t.Fatalf("unknown form: %v", err)
+	}
+}

@@ -107,6 +107,7 @@ Bricolage Grotesque and Figtree (SIL Open Font License 1.1, from Google Fonts) a
 - **Forms**: each form's main email.
 - **Rules**: send a different email depending on an answer ("If Plan is Premium, send the VIP email"). Rules run top to bottom and the first match wins. Anyone who matches none gets the form's main email.
 - **Health**: four self-checks (Google sign-in, reading your form, sending email, saved data) with 90-day uptime bars, recent problems, and optional email alerts. A check is marked down only after several failures in a row.
+- **PDF from PowerPoint** (on each form): design the page in PowerPoint, type `{{Name}}` where an answer should go, upload the .pptx, and every reply carries it as a PDF. Needs LibreOffice (free).
 - **Plugins** (for developers): small scripts in a sandbox. See below.
 
 ## Plugins
@@ -133,3 +134,13 @@ What keeps this safe:
 - Network calls go only to the approved domains, over HTTPS, never to this computer or private addresses.
 - Nothing runs until you read the code and approve it. Approval is tied to the code's SHA-256 fingerprint, so any edit removes it.
 - A plugin can still use up memory, and you are trusting whatever code you approve to see the answers you gave it permission to read.
+
+## PDF from a PowerPoint file
+
+Upload a .pptx on the Forms page. Anywhere a slide says `{{Name}}` (any question's title), each person's answer is put in before the file is turned into a PDF and attached to their reply.
+
+- **LibreOffice is required** (free, about 350 MB). Auto Emailer looks for it itself and, if it is missing, shows a download link and the install command for your system. It never installs anything for you. Press "Check again" afterwards.
+- **Fonts and layout:** LibreOffice draws slides slightly differently from PowerPoint, and uses a similar font if yours is not installed on this computer. Use "Send test to me" to see the real PDF.
+- **Safe by design:** the file must be a plain .pptx (macros are refused), is limited to 15 MB, and answers are escaped, cleaned and cut to 500 characters before going in. Conversion runs with its own private settings folder and is stopped after 90 seconds.
+- **Names split by formatting:** a placeholder is found even if PowerPoint split it into pieces (for example half in bold). The filled paragraph takes the formatting of its first piece.
+- **If the PDF can't be made** the email is not sent without it. It is marked failed in Activity and can be resent.

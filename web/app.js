@@ -250,7 +250,7 @@
 
   function renderForms() {
     const box = $('#forms'); if (!S.connected) return;
-    const key = JSON.stringify([S.developer, S.pluginCount, S.forms.map((f) => [f.id, f.recipientQuestionId, f.paused, f.subject, f.body])]);
+    const key = JSON.stringify([S.developer, S.pluginCount, S.office, S.forms.map((f) => [f.id, f.recipientQuestionId, f.paused, f.subject, f.body, f.pptx])]);
     if (key === formsKey) return; // do not rebuild while someone is typing
     formsKey = key;
     box.replaceChildren(
@@ -290,6 +290,86 @@
       h('h2', {}, S.forms.length ? 'Add another form' : 'Add your first form'),
       h('label', { class: 'f' }, 'Link to your Google Form', h('span', { class: 'help', id: 'link-help' }, 'Open the form for editing and copy the address from the browser. It contains /edit.'), input),
       err, h('div', { class: 'row' }, btn));
+  }
+
+  // ---- PDF attachment from a PowerPoint file (filled in, then converted by LibreOffice on this computer) ----
+  const MAX_PPTX = 15 * 1024 * 1024;
+  const PPTX_MIME = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+
+  async function uploadPPTX(formId, file) {
+    const r = await fetch('/api/forms/' + formId + '/pptx/file?name=' + encodeURIComponent(file.name), {
+      method: 'PUT', headers: { Authorization: 'Bearer ' + (sessionStorage.getItem(TK) || ''), 'Content-Type': PPTX_MIME }, body: file });
+    let data = null; try { data = await r.json(); } catch (_) { /* no body */ }
+    if (r.status === 401) { fatal('This tab’s session has ended. Open Auto Emailer again from the app.'); throw new Error('unauthorized'); }
+    if (!r.ok) throw new Error((data && data.error) || 'That file could not be uploaded.');
+    return data;
+  }
+
+  function installHelp() {
+    const p = (navigator.platform || '') + ' ' + (navigator.userAgent || '');
+    if (/Win/i.test(p)) return ['On Windows you can also type this in a Command Prompt:', 'winget install TheDocumentFoundation.LibreOffice'];
+    if (/Mac/i.test(p)) return ['On a Mac with Homebrew you can also type this in Terminal:', 'brew install --cask libreoffice'];
+    return ['On Linux, use your software centre or package manager and install “libreoffice-impress”.', ''];
+  }
+
+  function pptxSection(f) {
+    const d = f.pptx || { enabled: false, filename: 'Your document', hasTemplate: false, templateName: '', placeholders: [] };
+    const known = new Set(f.questions.map((q) => q.title.toLowerCase()));
+    const on = h('input', { type: 'checkbox', role: 'switch', checked: !!d.enabled });
+    const filename = h('input', { type: 'text', maxlength: '100', value: d.filename, 'aria-label': 'PDF file name' });
+    const err = h('p', { class: 'err', role: 'alert', hidden: true });
+    const fail = (e) => { err.textContent = e.message; err.hidden = false; };
+
+    const pick = h('input', { type: 'file', accept: '.pptx,' + PPTX_MIME, 'aria-label': 'PowerPoint file' });
+    pick.addEventListener('change', async () => {
+      err.hidden = true; const file = pick.files[0]; if (!file) return;
+      if (!/\.pptx$/i.test(file.name)) { fail(new Error('Choose a PowerPoint file that ends in .pptx. In PowerPoint use File, Save As, PowerPoint Presentation.')); pick.value = ''; return; }
+      if (file.size > MAX_PPTX) { fail(new Error('That file is too big. Use a PowerPoint file under 15 MB.')); pick.value = ''; return; }
+      try { await uploadPPTX(f.id, file); formsKey = ''; await refresh(); toast('Uploaded ' + file.name); } catch (e) { fail(e); pick.value = ''; }
+    });
+    const drop = h('button', { class: 'btn sm', type: 'button' }, 'Remove file');
+    drop.addEventListener('click', () => busy(drop, 'Removing…', async () => {
+      try { await api('/api/forms/' + f.id + '/pptx/file', { method: 'DELETE' }); formsKey = ''; await refresh(); toast('File removed'); } catch (e) { fail(e); }
+    }));
+
+    const found = d.placeholders.map((t) => h('span', { class: 'ph' + (known.has(t.toLowerCase()) ? '' : ' bad') }, '{{' + t + '}}'));
+    const unknown = d.placeholders.filter((t) => !known.has(t.toLowerCase()));
+
+    const save = h('button', { class: 'btn', type: 'button' }, 'Save PDF settings');
+    save.addEventListener('click', () => busy(save, 'Saving…', async () => {
+      err.hidden = true;
+      try {
+        await api('/api/forms/' + f.id + '/pptx', { method: 'PUT', body: { enabled: on.checked, filename: filename.value } });
+        formsKey = ''; await refresh(); toast(on.checked ? 'PDF attachment is on' : 'PDF attachment is off');
+      } catch (e) { fail(e); }
+    }));
+
+    let helpBox = null;
+    if (!S.office) {
+      const [lead, cmd] = installHelp();
+      const again = h('button', { class: 'btn sm', type: 'button' }, 'Check again');
+      again.addEventListener('click', () => busy(again, 'Checking…', async () => { await refresh(); if (!S.office) toast('LibreOffice still not found'); }));
+      helpBox = h('div', { class: 'warnbox', role: 'status' },
+        h('b', {}, 'LibreOffice is needed to make the PDF'),
+        h('span', {}, 'It is free and about 350 MB. Auto Emailer does not install it for you. Install it yourself, then press “Check again”.'),
+        h('a', { class: 'btn sm', href: 'https://www.libreoffice.org/download/download-libreoffice/', target: '_blank', rel: 'noopener noreferrer' }, 'Open the LibreOffice download page'),
+        h('span', {}, lead), cmd ? h('code', { class: 'cmd' }, cmd) : null,
+        h('div', {}, again));
+    }
+
+    return h('div', { class: 'pdfbox' },
+      h('h3', {}, 'PDF from a PowerPoint file'),
+      h('p', { class: 'mut' }, 'Optional. Design the page in PowerPoint and type {{Name}} (or any question’s title) where each person’s answer should go. Each reply carries it as a PDF. It is made on this computer, so answers never leave it.'),
+      helpBox,
+      h('label', { class: 'sw' }, 'Attach a PDF to each reply', on),
+      h('label', { class: 'f' }, 'Your PowerPoint file', h('span', { class: 'help' }, 'A .pptx file under 15 MB. Fonts you use should be installed on this computer, or the PDF will use a similar one.'), pick),
+      d.hasTemplate ? h('div', { class: 'row' }, h('span', {}, 'Using: ', h('b', {}, d.templateName)), drop) : null,
+      d.hasTemplate ? h('div', { class: 'f' }, 'Answers found in your slides',
+        d.placeholders.length ? h('div', { class: 'chips' }, found) : h('span', { class: 'help' }, 'None. Type something like {{Name}} on a slide so each PDF is personal.')) : null,
+      unknown.length ? h('p', { class: 'err', role: 'status' }, unknown.map((t) => '{{' + t + '}}').join(', ') + (unknown.length > 1 ? ' do not match any question on this form and will be left blank.' : ' does not match any question on this form and will be left blank.')) : null,
+      h('label', { class: 'f' }, 'File name', h('span', { class: 'help' }, 'Answers work here too, for example Certificate - {{Name}}. “.pdf” is added for you.'), filename),
+      err, h('div', {}, save),
+      h('p', { class: 'mut' }, 'Use “Send test to me” to receive a real PDF.'));
   }
 
   function formPanel(f) {
@@ -338,6 +418,7 @@
       h('div', { class: 'chips' }, h('span', { class: 'mut' }, 'Insert an answer:'), chips),
       err,
       h('div', {}, h('h3', {}, 'Preview'), preview),
+      pptxSection(f),
       h('div', { class: 'row' }, save, test, del));
   }
 

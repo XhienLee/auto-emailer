@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -49,6 +51,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/forms/{id}", s.deleteForm)
 	mux.HandleFunc("POST /api/forms/{id}/test", s.testSend)
 	mux.HandleFunc("PUT /api/forms/{id}/rules", s.setRules)
+	mux.HandleFunc("PUT /api/forms/{id}/pptx", s.setPPTX)
+	mux.HandleFunc("PUT /api/forms/{id}/pptx/file", s.uploadPPTX)
+	mux.HandleFunc("DELETE /api/forms/{id}/pptx/file", s.removePPTX)
 
 	mux.HandleFunc("GET /api/health", s.health)
 	mux.HandleFunc("PUT /api/health/settings", s.healthSettings)
@@ -133,6 +138,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		"forms":       dtos,
 		"problems":    s.Store.OpenProblems(),
 		"developer":   s.Store.Setting("developer") == "1",
+		"office":      officeName(),
 		"pluginCount": s.pluginCount(),
 	})
 }
@@ -396,18 +402,35 @@ func (s *Server) testSend(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, skip)
 		return
 	}
-	raw, err := engine.BuildMIME(p.Msg)
-	if err != nil {
-		writeErr(w, 400, "Could not build the email: "+err.Error())
-		return
-	}
 	hc, err := s.Sess.Client()
 	if err != nil {
 		writeErr(w, 409, google.Friendly(err))
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 150*time.Second)
 	defer cancel()
+	if f.PPTX.Enabled {
+		doc, derr := s.Store.PPTXFile(id)
+		if derr != nil {
+			writeErr(w, 500, "Could not read the PowerPoint file.")
+			return
+		}
+		sample := map[string]string{}
+		for _, q := range f.Questions {
+			sample[q.ID] = "[" + q.Title + "]"
+		}
+		att, perr := engine.MakePPTXPDF(ctx, doc, f.Questions, sample)
+		if perr != nil {
+			writeErr(w, 502, engine.FriendlyPDF(perr))
+			return
+		}
+		p.Msg.Attach = append(p.Msg.Attach, att)
+	}
+	raw, err := engine.BuildMIME(p.Msg)
+	if err != nil {
+		writeErr(w, 400, "Could not build the email: "+err.Error())
+		return
+	}
 	if _, err := google.SendRaw(ctx, hc, raw); err != nil {
 		if google.KindOf(err) == google.Reauth {
 			s.Sess.FlagReauth()
@@ -798,4 +821,133 @@ func (s *Server) setDeveloper(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]bool{"developer": in.Enabled})
+}
+
+// ---- PDF attachment from an uploaded PowerPoint file ----
+
+func officeName() string {
+	p, err := engine.FindOffice()
+	if err != nil {
+		return ""
+	}
+	return filepath.Base(p)
+}
+
+func (s *Server) setPPTX(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r)
+	if !ok {
+		writeErr(w, 400, "Bad form id.")
+		return
+	}
+	var in struct {
+		Enabled  bool   `json:"enabled"`
+		Filename string `json:"filename"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if _, err := s.Store.Form(id); err != nil {
+		writeErr(w, 404, "Form not found.")
+		return
+	}
+	cur, err := s.Store.PPTX(id)
+	if err != nil {
+		writeErr(w, 500, "Could not save that.")
+		return
+	}
+	in.Filename = strings.TrimSpace(in.Filename)
+	switch {
+	case in.Filename == "" || len(in.Filename) > 100:
+		writeErr(w, 400, "Type a file name for the PDF, for example Certificate - {{Name}}.")
+		return
+	case in.Enabled && !cur.HasTemplate:
+		writeErr(w, 400, "Upload your PowerPoint file first.")
+		return
+	}
+	if !s.checkTokens(w, id, engine.Tokens(in.Filename)) {
+		return
+	}
+	if err := s.Store.SetPPTX(id, store.PPTXDoc{Enabled: in.Enabled, Filename: in.Filename}, false); err != nil {
+		writeErr(w, 500, "Could not save that.")
+		return
+	}
+	saved, _ := s.Store.PPTX(id)
+	writeJSON(w, 200, saved)
+}
+
+// checkTokens answers 400 when a {{name}} does not match one of the form's questions.
+func (s *Server) checkTokens(w http.ResponseWriter, formID int64, tokens []string) bool {
+	f, err := s.Store.Form(formID)
+	if err != nil {
+		writeErr(w, 404, "Form not found.")
+		return false
+	}
+	titles := map[string]bool{}
+	for _, q := range f.Questions {
+		titles[strings.ToLower(strings.TrimSpace(q.Title))] = true
+	}
+	for _, t := range tokens {
+		if !titles[strings.ToLower(t)] {
+			writeErr(w, 400, "{{"+t+"}} does not match a question on the form.")
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Server) uploadPPTX(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r)
+	if !ok {
+		writeErr(w, 400, "Bad form id.")
+		return
+	}
+	if _, err := s.Store.Form(id); err != nil {
+		writeErr(w, 404, "Form not found.")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, engine.MaxPPTXBytes+1024)
+	data, err := io.ReadAll(r.Body)
+	if err != nil {
+		writeErr(w, 413, "That file is too big. Use a PowerPoint file under 15 MB.")
+		return
+	}
+	ph, err := engine.ScanPPTX(data)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	name := engine.SafeFileName(r.URL.Query().Get("name"))
+	if !strings.HasSuffix(strings.ToLower(name), ".pptx") {
+		name = "presentation.pptx"
+	}
+	cur, _ := s.Store.PPTX(id)
+	if err := s.Store.SetPPTX(id, store.PPTXDoc{Enabled: cur.Enabled, Filename: cur.Filename, Template: data, TemplateName: name, Placeholders: ph}, false); err != nil {
+		writeErr(w, 500, "Could not save that.")
+		return
+	}
+	saved, _ := s.Store.PPTX(id)
+	writeJSON(w, 200, saved)
+}
+
+func (s *Server) removePPTX(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r)
+	if !ok {
+		writeErr(w, 400, "Bad form id.")
+		return
+	}
+	cur, err := s.Store.PPTX(id)
+	if err != nil {
+		writeErr(w, 500, "Could not save that.")
+		return
+	}
+	if err := s.Store.SetPPTX(id, store.PPTXDoc{Filename: cur.Filename}, true); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeErr(w, 404, "Form not found.")
+			return
+		}
+		writeErr(w, 500, "Could not save that.")
+		return
+	}
+	saved, _ := s.Store.PPTX(id)
+	writeJSON(w, 200, saved)
 }
