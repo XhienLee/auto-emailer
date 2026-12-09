@@ -21,13 +21,14 @@ const (
 // PDFSettings is everything about a form's PDF attachment. Each option keeps its own details, so switching
 // between them never loses what was set up.
 type PDFSettings struct {
-	Mode   string  `json:"mode"`
-	Design PDFDoc  `json:"design"`
-	PPTX   PPTXDoc `json:"pptx"`
+	Mode   string    `json:"mode"`
+	Design PDFDoc    `json:"design"`
+	PPTX   PPTXDoc   `json:"pptx"`
+	Slides SlidesPDF `json:"slides"`
 }
 
 func ValidPDFMode(m string) bool {
-	return m == PDFOff || m == PDFDesign || m == PDFPPTX
+	return m == PDFOff || m == PDFDesign || m == PDFPPTX || m == PDFSlides
 }
 
 func (s *Store) PDFMode(formID int64) (string, error) {
@@ -65,7 +66,10 @@ func (s *Store) PDFSettings(formID int64) (PDFSettings, error) {
 	if p.Design, err = s.PDFDoc(formID); err != nil {
 		return p, err
 	}
-	p.PPTX, err = s.PPTX(formID)
+	if p.PPTX, err = s.PPTX(formID); err != nil {
+		return p, err
+	}
+	p.Slides, err = s.Slides(formID)
 	return p, err
 }
 

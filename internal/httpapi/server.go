@@ -56,6 +56,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/forms/{id}/pdf/mode", s.setPDFMode)
 	mux.HandleFunc("PUT /api/forms/{id}/pdf/design", s.setPDFDoc)
 	mux.HandleFunc("GET /api/forms/{id}/pdf/design/logo", s.pdfLogo)
+	mux.HandleFunc("POST /api/auth/drive", s.authDrive)
+	mux.HandleFunc("POST /api/forms/{id}/pdf/slides/create", s.createSlides)
+	mux.HandleFunc("PUT /api/forms/{id}/pdf/slides/import", s.importSlides)
+	mux.HandleFunc("PUT /api/forms/{id}/pdf/slides", s.setSlides)
+	mux.HandleFunc("DELETE /api/forms/{id}/pdf/slides", s.removeSlides)
 	mux.HandleFunc("PUT /api/forms/{id}/pdf/pptx", s.setPPTX)
 	mux.HandleFunc("PUT /api/forms/{id}/pdf/pptx/file", s.uploadPPTX)
 	mux.HandleFunc("DELETE /api/forms/{id}/pdf/pptx/file", s.removePPTX)
@@ -152,6 +157,8 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		"forms":       dtos,
 		"problems":    s.Store.OpenProblems(),
 		"developer":   s.Store.Setting("developer") == "1",
+		"driveFile":   s.Store.Setting("drive_file") == "1" || s.Store.Setting("drive_full") == "1",
+		"driveFull":   s.Store.Setting("drive_full") == "1",
 		"pdfBrowser":  browserName(),
 		"office":      s.officeName(),
 		"officeFetch": s.officeFetchable(),
@@ -193,7 +200,15 @@ func (s *Server) authStart(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "This build has no Google credentials. See the README, step 2.")
 		return
 	}
-	writeJSON(w, 200, map[string]string{"url": s.Auth.Start()})
+	// Sign in again with whatever Drive permission was already given, so reconnecting never loses it.
+	var extra []string
+	switch {
+	case s.Store.Setting("drive_full") == "1":
+		extra = append(extra, google.ScopeDrive)
+	case s.Store.Setting("drive_file") == "1":
+		extra = append(extra, google.ScopeDriveFile)
+	}
+	writeJSON(w, 200, map[string]string{"url": s.Auth.Start(extra...)})
 }
 
 func page(w http.ResponseWriter, status int, title, msg string) {
@@ -238,6 +253,9 @@ func (s *Server) oauthCallback(w http.ResponseWriter, r *http.Request) {
 		page(w, 500, "Could not save sign-in", "Your computer’s password vault refused to store the sign-in, so it was not saved.")
 		return
 	}
+	full := google.HasScope(tok, google.ScopeDrive)
+	_ = s.Store.SetSetting("drive_full", b01(full))
+	_ = s.Store.SetSetting("drive_file", b01(full || google.HasScope(tok, google.ScopeDriveFile)))
 	if err := s.Store.SetAccount(email); err != nil {
 		page(w, 500, "Could not save sign-in", "The database refused to save the account.")
 		return
@@ -259,6 +277,8 @@ func (s *Server) authDisconnect(w http.ResponseWriter, r *http.Request) {
 		_ = vault.Delete(email)
 	}
 	_ = s.Store.ClearAccount()
+	_ = s.Store.SetSetting("drive_file", "0")
+	_ = s.Store.SetSetting("drive_full", "0")
 	s.Sess.Clear()
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
@@ -838,4 +858,11 @@ func (s *Server) setDeveloper(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]bool{"developer": in.Enabled})
+}
+
+func b01(v bool) string {
+	if v {
+		return "1"
+	}
+	return "0"
 }

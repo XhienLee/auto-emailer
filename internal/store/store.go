@@ -152,7 +152,7 @@ func Open(path string) (*Store, error) {
 			return nil, err
 		}
 	}
-	if _, err := db.Exec(schema + healthSchema + pluginSchema + pdfModeSchema + pdfDocSchema + pptxSchema); err != nil {
+	if _, err := db.Exec(schema + healthSchema + pluginSchema + pdfModeSchema + pdfDocSchema + pptxSchema + slidesSchema); err != nil {
 		db.Close()
 		return nil, err
 	}

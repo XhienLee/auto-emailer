@@ -60,18 +60,27 @@ func randomString(n int) string {
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
-// Start begins a sign-in and returns the Google URL to open in the browser.
-func (a *Auth) Start() string {
+// Start begins a sign-in and returns the Google URL to open in the browser. Extra scopes (such as Drive for
+// PDF attachments) are asked for only when the person turns that feature on.
+func (a *Auth) Start(extra ...string) string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.state = randomString(16)
 	a.verifier = oauth2.GenerateVerifier()
 	a.started = time.Now()
-	return a.cfg.AuthCodeURL(a.state,
+	cfg := *a.cfg
+	cfg.Scopes = append(append([]string{}, a.cfg.Scopes...), extra...)
+	return cfg.AuthCodeURL(a.state,
 		oauth2.AccessTypeOffline,
 		oauth2.S256ChallengeOption(a.verifier),
 		oauth2.SetAuthURLParam("prompt", "consent"), // makes Google always return a refresh token
 	)
+}
+
+// HasScope reports whether Google granted a permission in this sign-in.
+func HasScope(tok *oauth2.Token, scope string) bool {
+	granted, _ := tok.Extra("scope").(string)
+	return strings.Contains(" "+granted+" ", " "+scope+" ")
 }
 
 // Finish checks the state, swaps the code for tokens and confirms every permission was granted.

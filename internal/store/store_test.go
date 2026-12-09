@@ -323,3 +323,45 @@ func TestPDFModeDefaultsSwitchesAndClearsWithItsFile(t *testing.T) {
 		t.Fatalf("design mode must stay: %q", m)
 	}
 }
+
+func TestSlidesTemplateKeepsFileNameAndClearsWithMode(t *testing.T) {
+	s := newStore(t)
+	f := addForm(t, s)
+	if d, err := s.Slides(f.ID); err != nil || d.HasTemplate || d.Own || d.Filename == "" {
+		t.Fatalf("defaults: %+v %v", d, err)
+	}
+	if err := s.SetSlidesFilename(f.ID, "Cert {{Name}}"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetSlidesTemplate(f.ID, "deck123", "My deck", true); err != nil {
+		t.Fatal(err)
+	}
+	d, _ := s.Slides(f.ID)
+	if d.SlidesID != "deck123" || d.Name != "My deck" || !d.Own || !d.HasTemplate || d.Filename != "Cert {{Name}}" {
+		t.Fatalf("a new deck must keep the file name: %+v", d)
+	}
+	if p, _ := s.PDFSettings(f.ID); p.Slides.SlidesID != "deck123" {
+		t.Fatalf("settings carry slides: %+v", p)
+	}
+	_ = s.SetPDFMode(f.ID, PDFSlides)
+	if err := s.ClearSlidesTemplate(f.ID); err != nil {
+		t.Fatal(err)
+	}
+	if d, _ := s.Slides(f.ID); d.HasTemplate || d.Filename != "Cert {{Name}}" {
+		t.Fatalf("unlink forgets the deck, keeps the name: %+v", d)
+	}
+	if m, _ := s.PDFMode(f.ID); m != PDFOff {
+		t.Fatalf("mode after unlink: %q", m)
+	}
+	for _, err := range []error{s.SetSlidesTemplate(999, "x", "y", false), s.SetSlidesFilename(999, "x"), s.ClearSlidesTemplate(999)} {
+		if err != ErrNotFound {
+			t.Fatalf("unknown form: %v", err)
+		}
+	}
+	_ = s.DeleteForm(f.ID)
+	var n int
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM form_slides`).Scan(&n)
+	if n != 0 {
+		t.Fatal("slides settings must go with the form")
+	}
+}

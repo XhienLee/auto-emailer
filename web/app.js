@@ -250,7 +250,7 @@
 
   function renderForms() {
     const box = $('#forms'); if (!S.connected) return;
-    const key = JSON.stringify([S.developer, S.pluginCount, S.pdfBrowser, S.office, S.officeFetch, S.officeOwn, S.forms.map((f) => [f.id, f.recipientQuestionId, f.paused, f.subject, f.body, f.pdf])]);
+    const key = JSON.stringify([S.developer, S.pluginCount, S.pdfBrowser, S.office, S.officeFetch, S.officeOwn, S.driveFile, S.driveFull, S.forms.map((f) => [f.id, f.recipientQuestionId, f.paused, f.subject, f.body, f.pdf])]);
     if (key === formsKey) return; // do not rebuild while someone is typing
     formsKey = key;
     box.replaceChildren(
@@ -377,6 +377,7 @@
     const OPTIONS = [
       ['design', 'Design it here', 'Pick a title, text, colour and logo.', S.pdfBrowser ? '' : 'Needs Chrome or Edge', designEditor],
       ['pptx', 'From a PowerPoint file', 'Use a page you made in PowerPoint.', S.office ? '' : 'Needs LibreOffice', pptxEditor],
+      ['slides', 'From Google Slides', 'Design it in Google Slides, in your own Drive.', S.driveFile ? '' : 'Needs Google Drive access', slidesEditor],
     ];
     let cur = pdfTab.get(f.id) || (OPTIONS.some((o) => o[0] === p.mode) ? p.mode : 'design');
     const holder = h('div', { class: 'optbody' });
@@ -526,6 +527,106 @@
       unknown.length ? h('p', { class: 'err', role: 'status' }, unknown.map((t) => '{{' + t + '}}').join(', ') + (unknown.length > 1 ? ' do not match any question on this form and will be left blank.' : ' does not match any question on this form and will be left blank.')) : null,
       h('label', { class: 'f' }, 'File name', h('span', { class: 'help' }, 'Answers work here too, for example Certificate - {{Name}}. “.pdf” is added for you.'), filename),
       err, h('div', {}, save));
+  }
+
+
+  // ---- PDF attachment from Google Slides ----
+  // The app makes the deck in the person's own Drive, so the narrow "files this app made" permission is enough.
+  // Using a deck they already have needs full Drive access, so that part is only shown in Advanced mode.
+  async function putFile(url, file, mime) {
+    const r = await fetch(url, { method: 'PUT', headers: { Authorization: 'Bearer ' + (sessionStorage.getItem(TK) || ''), 'Content-Type': mime }, body: file });
+    let data = null; try { data = await r.json(); } catch (_) { /* no body */ }
+    if (r.status === 401) { fatal('This tab’s session has ended. Open Auto Emailer again from the app.'); throw new Error('unauthorized'); }
+    if (!r.ok) throw new Error((data && data.error) || 'That file could not be uploaded.');
+    return data;
+  }
+
+  function slidesEditor(f) {
+    const d = (f.pdf && f.pdf.slides) || { filename: 'Your document', hasTemplate: false, name: '', slidesId: '', own: false };
+    const err = h('p', { class: 'err', role: 'alert', hidden: true });
+    const fail = (e) => { err.textContent = e.message; err.hidden = false; };
+    const allow = (full) => (e) => busy(e.currentTarget || e.target, 'Opening Google…', async () => {
+      try {
+        const r = await api('/api/auth/drive', { method: 'POST', body: { full } });
+        window.open(r.url, '_blank', 'noopener'); toast('Finish allowing access in the new tab.');
+      } catch (e2) { fail(e2); }
+    });
+    const done = async (msg) => { formsKey = ''; await refresh(); toast(msg); };
+
+    const filename = h('input', { type: 'text', maxlength: '100', value: d.filename, 'aria-label': 'PDF file name' });
+    let link = null, linkBtn = null;
+    function advanced() {
+      if (!S.developer) return null;
+      if (S.driveFull) {
+        link = h('input', { type: 'text', placeholder: 'https://docs.google.com/presentation/d/…', 'aria-label': 'Link to a Google Slides deck' });
+        linkBtn = h('button', { class: 'btn sm', type: 'button' }, 'Use this deck');
+        linkBtn.addEventListener('click', () => busy(linkBtn, 'Checking…', async () => {
+          err.hidden = true;
+          try { await api('/api/forms/' + f.id + '/pdf/slides', { method: 'PUT', body: { filename: filename.value, link: link.value } }); await done('Deck linked'); } catch (e) { fail(e); }
+        }));
+      }
+      const box = h('details', { class: 'adv' }, h('summary', {}, 'Advanced: use a deck I already have'),
+        h('div', { class: 'stack1' },
+          h('p', { class: 'mut' }, 'This needs full access to your Google Drive, not just files this app made.'),
+          S.driveFull ? h('div', { class: 'f' }, 'Link to the deck', link, h('div', {}, linkBtn))
+            : h('div', {}, h('button', { class: 'btn sm', type: 'button', onclick: allow(true) }, 'Allow full Google Drive access'))));
+      box.open = S.driveFull; // after allowing, the panel is rebuilt: keep this part open so the link box is there
+      return box;
+    }
+
+    if (!S.driveFile) {
+      return h('div', { class: 'stack1' },
+        h('div', { class: 'warnbox', role: 'status' },
+          h('b', {}, 'Allow Google Drive access'),
+          h('span', {}, 'Auto Emailer will make one Slides file in your Drive for this. For each reply it copies that file, fills in the answers, saves a PDF, and deletes the copy. It can only see files it made itself, never the rest of your Drive.'),
+          h('div', {}, h('button', { class: 'btn', type: 'button', onclick: allow(false) }, 'Allow Google Drive access'))),
+        advanced(), err);
+    }
+
+    const on = h('input', { type: 'checkbox', role: 'switch', checked: f.pdf.mode === 'slides' });
+    const create = h('button', { class: 'btn', type: 'button' }, 'Create my Slides template');
+    create.addEventListener('click', () => busy(create, 'Creating…', async () => {
+      err.hidden = true;
+      try { await api('/api/forms/' + f.id + '/pdf/slides/create', { method: 'POST' }); await done('Template created in your Google Drive'); } catch (e) { fail(e); }
+    }));
+    const pick = h('input', { type: 'file', accept: '.pptx,' + PPTX_MIME, 'aria-label': 'PowerPoint file to import' });
+    pick.addEventListener('change', async () => {
+      err.hidden = true; const file = pick.files[0]; if (!file) return;
+      if (!/\.pptx$/i.test(file.name)) { fail(new Error('Choose a PowerPoint file that ends in .pptx.')); pick.value = ''; return; }
+      if (file.size > MAX_PPTX) { fail(new Error('That file is too big. Use a PowerPoint file under 15 MB.')); pick.value = ''; return; }
+      try { await putFile('/api/forms/' + f.id + '/pdf/slides/import?name=' + encodeURIComponent(file.name), file, PPTX_MIME); await done('Imported into Google Slides'); } catch (e) { fail(e); pick.value = ''; }
+    });
+
+    const unlink = h('button', { class: 'btn sm', type: 'button' }, 'Stop using this deck');
+    unlink.addEventListener('click', () => busy(unlink, 'Removing…', async () => {
+      try { await api('/api/forms/' + f.id + '/pdf/slides', { method: 'DELETE' }); await done('Deck unlinked. It is still in your Google Drive.'); } catch (e) { fail(e); }
+    }));
+    const save = h('button', { class: 'btn', type: 'button' }, 'Save PDF settings');
+    save.addEventListener('click', () => busy(save, 'Saving…', async () => {
+      err.hidden = true;
+      try {
+        await api('/api/forms/' + f.id + '/pdf/slides', { method: 'PUT', body: { filename: filename.value } });
+        await setPdfMode(f, 'slides', on.checked);
+        await done(on.checked ? 'PDF attachment is on' : 'PDF attachment is off');
+      } catch (e) { fail(e); }
+    }));
+
+    const chips = f.questions.map((q) => h('span', { class: 'ph' }, '{{' + q.title + '}}'));
+    return h('div', { class: 'stack1' },
+      d.hasTemplate
+        ? h('div', { class: 'stack1' },
+            h('div', { class: 'row' }, h('span', {}, 'Your template: ', h('b', {}, d.name || 'Google Slides deck')),
+              h('a', { class: 'btn sm', href: 'https://docs.google.com/presentation/d/' + encodeURIComponent(d.slidesId) + '/edit', target: '_blank', rel: 'noopener noreferrer' }, 'Open in Google Slides'), unlink),
+            h('div', { class: 'f' }, 'Type these in your slides to fill in each person’s answer', h('div', { class: 'chips' }, chips)),
+            h('label', { class: 'sw' }, 'Attach a PDF to each reply', on),
+            h('label', { class: 'f' }, 'File name', h('span', { class: 'help' }, 'Answers work here too, for example Certificate - {{Name}}. “.pdf” is added for you.'), filename),
+            h('div', {}, save))
+        : h('div', { class: 'stack1' },
+            h('p', { class: 'mut' }, 'Start from a ready template, or bring a PowerPoint you already made. Either way it becomes a Google Slides file in your Drive that you can edit.'),
+            h('div', {}, create),
+            h('label', { class: 'f' }, 'Or import a PowerPoint file into Google Slides', h('span', { class: 'help' }, 'A .pptx file under 15 MB. Google converts it, so some fancy effects may change.'), pick)),
+      advanced(),
+      err);
   }
 
   function formPanel(f) {

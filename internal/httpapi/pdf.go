@@ -2,14 +2,17 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"errors"
 	"io"
 	"net/http"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"autoemailer/internal/engine"
+	"autoemailer/internal/google"
 	"autoemailer/internal/store"
 )
 
@@ -48,6 +51,12 @@ func (s *Server) setPDFMode(w http.ResponseWriter, r *http.Request) {
 		return
 	case in.Mode == store.PDFPPTX && !p.PPTX.HasTemplate:
 		writeErr(w, 400, "Upload your PowerPoint file first. Then turn the PDF on.")
+		return
+	case in.Mode == store.PDFSlides && !p.Slides.HasTemplate:
+		writeErr(w, 400, "Create or import your Google Slides template first. Then turn the PDF on.")
+		return
+	case in.Mode == store.PDFSlides && !s.driveReaches(p.Slides.Own):
+		writeErr(w, 409, "Allow Google Drive access first.")
 		return
 	}
 	if err := s.Store.SetPDFMode(id, in.Mode); err != nil {
@@ -373,4 +382,217 @@ func (s *Server) officeRemove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// ---- PDF from a Google Slides template ----
+
+// driveReaches says whether the Drive permission given so far can reach a deck: the narrow permission only
+// reaches decks this app made; any other deck needs full Drive access.
+func (s *Server) driveReaches(own bool) bool {
+	if s.Store.Setting("drive_full") == "1" {
+		return true
+	}
+	return own && s.Store.Setting("drive_file") == "1"
+}
+
+// authDrive starts a sign-in that also asks for Drive access. By default it asks only for the narrow permission
+// (files this app makes); {"full":true} asks for full Drive access, which only the advanced link feature needs.
+func (s *Server) authDrive(w http.ResponseWriter, r *http.Request) {
+	if !s.Auth.Configured() {
+		writeErr(w, 400, "This build has no Google credentials. See the README, step 2.")
+		return
+	}
+	var in struct {
+		Full bool `json:"full"`
+	}
+	if r.ContentLength != 0 && !readJSON(w, r, &in) {
+		return
+	}
+	scope := google.ScopeDriveFile
+	if in.Full || s.Store.Setting("drive_full") == "1" {
+		scope = google.ScopeDrive
+	}
+	writeJSON(w, 200, map[string]string{"url": s.Auth.Start(scope)})
+}
+
+// slidesClient returns the signed-in Google client when the narrow (or full) Drive permission was given.
+func (s *Server) slidesClient(w http.ResponseWriter, own bool) (*http.Client, bool) {
+	if !s.driveReaches(own) {
+		writeErr(w, 409, "Allow Google Drive access first.")
+		return nil, false
+	}
+	hc, err := s.Sess.Client()
+	if err != nil {
+		writeErr(w, 409, google.Friendly(err))
+		return nil, false
+	}
+	return hc, true
+}
+
+func (s *Server) googleFailed(w http.ResponseWriter, err error) {
+	if google.IsReauth(err) {
+		s.Sess.FlagReauth()
+	}
+	writeErr(w, 502, google.FriendlyPDF(err))
+}
+
+func (s *Server) slidesForm(w http.ResponseWriter, r *http.Request) (int64, *store.Form, bool) {
+	id, ok := pathID(r)
+	if !ok {
+		writeErr(w, 400, "Bad form id.")
+		return 0, nil, false
+	}
+	f, err := s.Store.Form(id)
+	if err != nil {
+		writeErr(w, 404, "Form not found.")
+		return 0, nil, false
+	}
+	return id, f, true
+}
+
+func (s *Server) slidesReply(w http.ResponseWriter, id int64) {
+	sl, _ := s.Store.Slides(id)
+	writeJSON(w, 200, sl)
+}
+
+// createSlides makes a starter deck in the person's Drive. The app owns it, so the narrow permission is enough.
+func (s *Server) createSlides(w http.ResponseWriter, r *http.Request) {
+	id, f, ok := s.slidesForm(w, r)
+	if !ok {
+		return
+	}
+	hc, ok := s.slidesClient(w, true)
+	if !ok {
+		return
+	}
+	first := "Name"
+	if len(f.Questions) > 0 && strings.TrimSpace(f.Questions[0].Title) != "" {
+		first = strings.TrimSpace(f.Questions[0].Title)
+	}
+	name := "Auto Emailer - " + strings.TrimSpace(f.Title)
+	if strings.TrimSpace(f.Title) == "" {
+		name = "Auto Emailer template"
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	defer cancel()
+	sid, err := google.CreateTemplate(ctx, hc, name, "Hello {{"+first+"}}", "Replace this text with your own. Anything written like {{"+first+"}} is filled in with that person's answer.")
+	if err != nil {
+		s.googleFailed(w, err)
+		return
+	}
+	if err := s.Store.SetSlidesTemplate(id, sid, name, true); err != nil {
+		writeErr(w, 500, "Could not save that.")
+		return
+	}
+	s.slidesReply(w, id)
+}
+
+// importSlides turns an uploaded PowerPoint file into a Slides deck in the person's Drive.
+func (s *Server) importSlides(w http.ResponseWriter, r *http.Request) {
+	id, _, ok := s.slidesForm(w, r)
+	if !ok {
+		return
+	}
+	hc, ok := s.slidesClient(w, true)
+	if !ok {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, engine.MaxPPTXBytes+1024)
+	data, err := io.ReadAll(r.Body)
+	if err != nil {
+		writeErr(w, 413, "That file is too big. Use a PowerPoint file under 15 MB.")
+		return
+	}
+	if _, err := engine.ScanPPTX(data); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	name := engine.SafeFileName(r.URL.Query().Get("name"))
+	name = strings.TrimSuffix(name, filepath.Ext(name))
+	if name == "" || name == "attachment" {
+		name = "Imported presentation"
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+	defer cancel()
+	sid, err := google.ImportPPTX(ctx, hc, name, data)
+	if err != nil {
+		s.googleFailed(w, err)
+		return
+	}
+	if err := s.Store.SetSlidesTemplate(id, sid, name, true); err != nil {
+		writeErr(w, 500, "Could not save that.")
+		return
+	}
+	s.slidesReply(w, id)
+}
+
+// setSlides saves the PDF file name and, only with full Drive access, a deck chosen by link (Advanced).
+func (s *Server) setSlides(w http.ResponseWriter, r *http.Request) {
+	id, _, ok := s.slidesForm(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		Filename string `json:"filename"`
+		Link     string `json:"link"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	in.Filename = strings.TrimSpace(in.Filename)
+	if in.Filename == "" || len(in.Filename) > 100 {
+		writeErr(w, 400, "Type a file name for the PDF, for example Certificate - {{Name}}.")
+		return
+	}
+	if !s.checkTokens(w, id, engine.Tokens(in.Filename)) {
+		return
+	}
+	if strings.TrimSpace(in.Link) != "" {
+		if s.Store.Setting("drive_full") != "1" {
+			writeErr(w, 409, "Using a deck you already have needs full Google Drive access. Allow it first.")
+			return
+		}
+		sid, err := google.ParseSlidesID(in.Link)
+		if err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		hc, ok := s.slidesClient(w, false)
+		if !ok {
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		title, err := google.CheckTemplate(ctx, hc, sid)
+		if err != nil {
+			if strings.HasPrefix(err.Error(), "That file") {
+				writeErr(w, 400, err.Error())
+				return
+			}
+			s.googleFailed(w, err)
+			return
+		}
+		if err := s.Store.SetSlidesTemplate(id, sid, title, false); err != nil {
+			writeErr(w, 500, "Could not save that.")
+			return
+		}
+	}
+	if err := s.Store.SetSlidesFilename(id, in.Filename); err != nil {
+		writeErr(w, 500, "Could not save that.")
+		return
+	}
+	s.slidesReply(w, id)
+}
+
+// removeSlides forgets the deck. It is never deleted from Google Drive.
+func (s *Server) removeSlides(w http.ResponseWriter, r *http.Request) {
+	id, _, ok := s.slidesForm(w, r)
+	if !ok {
+		return
+	}
+	if err := s.Store.ClearSlidesTemplate(id); err != nil {
+		writeErr(w, 500, "Could not save that.")
+		return
+	}
+	s.slidesReply(w, id)
 }

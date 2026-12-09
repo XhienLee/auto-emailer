@@ -107,8 +107,7 @@ Bricolage Grotesque and Figtree (SIL Open Font License 1.1, from Google Fonts) a
 - **Forms**: each form's main email.
 - **Rules**: send a different email depending on an answer ("If Plan is Premium, send the VIP email"). Rules run top to bottom and the first match wins. Anyone who matches none gets the form's main email.
 - **Health**: four self-checks (Google sign-in, reading your form, sending email, saved data) with 90-day uptime bars, recent problems, and optional email alerts. A check is marked down only after several failures in a row.
-- **PDF from PowerPoint** (on each form): design the page in PowerPoint, type `{{Name}}` where an answer should go, upload the .pptx, and every reply carries it as a PDF. Needs LibreOffice (free).
-- **PDF attachment** (on each form): turn on "Attach a PDF to each reply" and design the page in the app: file name, title, text, footer, colour and an optional logo. Answers are filled in the same way as in the email (`{{Name}}`). It is made on this computer, so answers never leave it.
+- **PDF attachment** (on each form): every reply can carry a PDF with the person's answers filled in. Pick one of three ways to make it. See "PDF attachments" below.
 - **Plugins** (for developers): small scripts in a sandbox. See below.
 
 ## Plugins
@@ -136,24 +135,31 @@ What keeps this safe:
 - Nothing runs until you read the code and approve it. Approval is tied to the code's SHA-256 fingerprint, so any edit removes it.
 - A plugin can still use up memory, and you are trusting whatever code you approve to see the answers you gave it permission to read.
 
-## PDF from a PowerPoint file
+## PDF attachments
 
-Upload a .pptx on the Forms page. Anywhere a slide says `{{Name}}` (any question's title), each person's answer is put in before the file is turned into a PDF and attached to their reply.
+On each form, "PDF attachment" lets every reply carry a PDF with that person's answers filled in. There is one PDF setting per form: choose a card, fill it in, and turn on "Attach a PDF to each reply". **Design it here** is chosen first. Switching cards never loses what you set up on another card; only the card you turn on is used. Anywhere you type `{{Name}}` (any question's title) the person's answer goes in, including in the file name. "Send test to me" sends a real PDF to your own address.
+
+If the PDF cannot be made, the email is **not** sent without it. It is marked failed in Activity so you can Resend it.
+
+### Design it here
+Edit a small page in the app: file name, title, text, footer, colour and an optional logo. It is printed by Google Chrome or Microsoft Edge, which must be installed on the computer running Auto Emailer. Printing runs headless with the network blocked and a strict content policy, so nothing is fetched and no script can run. Answers are escaped before they are placed on the page. Answers never leave this computer.
+
+### From a PowerPoint file
+Upload a .pptx. Anywhere a slide says `{{Name}}`, each person's answer is put in before the file is turned into a PDF.
 
 - **LibreOffice is required** (free, about 350 MB). Auto Emailer looks for it itself. If it is missing, the page offers two ways:
   - **Download it for me** (Windows and Mac): after you agree, the app downloads the official release from libreoffice.org into its own `office` folder inside the data folder, checks it against the checksum LibreOffice publishes, and unpacks it there. Nothing is installed system-wide, no administrator rights are needed, and "Remove it" deletes the folder. Nothing is downloaded until you press the button and confirm.
   - **Install it yourself** (and on Linux): a download link and the install command for your system, then "Check again". A LibreOffice you installed yourself is always used first.
-- **Fonts and layout:** LibreOffice draws slides slightly differently from PowerPoint, and uses a similar font if yours is not installed on this computer. Use "Send test to me" to see the real PDF.
+- **Fonts and layout:** LibreOffice draws slides slightly differently from PowerPoint, and uses a similar font if yours is not installed on this computer.
 - **Safe by design:** the file must be a plain .pptx (macros are refused), is limited to 15 MB, and answers are escaped, cleaned and cut to 500 characters before going in. Conversion runs with its own private settings folder and is stopped after 90 seconds.
-- **Names split by formatting:** a placeholder is found even if PowerPoint split it into pieces (for example half in bold). The filled paragraph takes the formatting of its first piece.
-- **If the PDF can't be made** the email is not sent without it. It is marked failed in Activity and can be resent.
-## PDF attachments
+- **Names split by formatting:** a placeholder is found even if PowerPoint split it into pieces. The filled paragraph takes the formatting of its first piece.
+- Made on this computer, so answers never leave it.
 
-The PDF is drawn from a small page you edit on the Forms page and printed by Google Chrome or Microsoft Edge, which must be installed on the computer running Auto Emailer. The app looks for it by itself and shows a notice if none is found.
+### From Google Slides
+Design the page in Google Slides, in your own Google Drive.
 
-How it stays safe and reliable:
-- Printing runs headless with the network blocked and a strict content policy, so nothing is fetched and no script can run.
-- Every answer is escaped before it is placed on the page.
-- File names are cleaned (no folders or odd characters) and ".pdf" is added.
-- If the PDF cannot be made, the email is not sent without it. It is marked failed in Activity so you can Resend it.
-- "Send test to me" sends a real PDF to your own address first.
+- **Permission:** the app asks only for Google's narrow "files this app made" permission (`drive.file`). It can create or import one Slides file for the form, and can see only files it made itself, never the rest of your Drive. Because each person uses their own Google credentials (step 2), Google does not need to review anything.
+- **Create my Slides template** makes a starter deck in your Drive. **Import my PowerPoint into Google Slides** uploads a .pptx and lets Google convert it (some effects may change). Either way you edit it in Google Slides with "Open in Google Slides".
+- For each reply the app copies your template, fills in the answers, saves a PDF, and deletes the copy. Your template is never changed.
+- Answers do go to Google for this option (it is where the copy is made), which is the trade-off against the two options above.
+- **Advanced (turn on "Show developer features"):** use a deck you already have by pasting its link. This needs full Drive access, which Google treats as sensitive. It works for your own use, but if you share one app build with other people, Google will want to review it first.
