@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -219,5 +220,79 @@ func TestHealthNeedsConsecutiveFailuresAndRecovers(t *testing.T) {
 	}
 	if _, err := s.Record("bogus", true, "", now); err == nil {
 		t.Fatal("unknown check must be rejected")
+	}
+}
+
+func TestResendToFixesFailedAndSkippedButNeverSent(t *testing.T) {
+	s := newStore(t)
+	f := addForm(t, s)
+	in := []Incoming{
+		{ID: "r1", SubmittedRaw: "2026-12-02T00:00:00Z", Answers: map[string]string{"q-email": "maya@gmial", "q-name": "Maya"}},
+		{ID: "r2", SubmittedRaw: "2026-12-02T00:00:00Z", Answers: map[string]string{"q-email": "ok@example.com"}},
+	}
+	if _, err := s.IngestResponses(f.ID, in, ""); err != nil {
+		t.Fatal(err)
+	}
+	a, _, _ := s.ClaimNext(time.Now().Unix())
+	b, _, _ := s.ClaimNext(time.Now().Unix())
+	_ = s.MarkSkipped(a, "The address looks wrong: maya@gmial", "maya@gmial")
+	_ = s.MarkSent(b, "gm1", "x.eml", "ok@example.com", "Hi")
+
+	if done, err := s.ResendTo(b, "other@example.com"); err != nil || done {
+		t.Fatalf("a sent email must never be sent again: %v %v", done, err)
+	}
+	if done, err := s.ResendTo(a, "maya@gmail.com"); err != nil || !done {
+		t.Fatalf("skipped email should be fixable: %v %v", done, err)
+	}
+	job, _ := s.LoadJob(a)
+	if job.ToOverride != "maya@gmail.com" || job.Answers["q-email"] != "maya@gmial" {
+		t.Fatalf("the override is used for this send only; the answer must stay as given: %+v", job)
+	}
+	rows, _ := s.ListSends("pending", 10)
+	if len(rows) != 1 || rows[0].To != "maya@gmail.com" || rows[0].FixedFrom != "maya@gmial" || rows[0].Error != "" {
+		t.Fatalf("pending row: %+v", rows)
+	}
+	// fixing twice keeps the very first address as the one that was replaced
+	_ = s.MarkFailed(a, "Gmail refused it", "maya@gmail.com", "Hi")
+	if done, _ := s.ResendTo(a, "maya@gmail.co"); !done {
+		t.Fatal("failed email should be fixable")
+	}
+	rows, _ = s.ListSends("pending", 10)
+	if rows[0].FixedFrom != "maya@gmial" || rows[0].To != "maya@gmail.co" {
+		t.Fatalf("second fix: %+v", rows)
+	}
+	if done, _ := s.ResendTo(999, "a@b.co"); done {
+		t.Fatal("unknown send")
+	}
+}
+
+func TestOpenAddsNewColumnsToAnOlderDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	old, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// the sends table exactly as the first versions made it
+	_, err = old.Exec(`CREATE TABLE sends(id INTEGER PRIMARY KEY, response_id INTEGER NOT NULL UNIQUE, to_addr TEXT NOT NULL DEFAULT '',
+		subject TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at INTEGER NOT NULL DEFAULT 0,
+		error TEXT NOT NULL DEFAULT '', gmail_msg_id TEXT NOT NULL DEFAULT '', eml_path TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+		INSERT INTO sends(id,response_id,status,created_at,updated_at) VALUES(1,1,'failed',1,1);`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old.Close()
+	s, err := Open(path)
+	if err != nil {
+		t.Fatalf("opening an older database: %v", err)
+	}
+	defer s.Close()
+	if err := s.db.QueryRow(`SELECT to_override, to_original FROM sends WHERE id=1`).Scan(new(string), new(string)); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if s2, err := Open(path); err != nil { // opening twice must be harmless
+		t.Fatal(err)
+	} else {
+		s2.Close()
 	}
 }

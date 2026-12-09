@@ -68,6 +68,7 @@ type Job struct {
 	Body       string
 	Rules      []Rule
 	Answers    map[string]string
+	ToOverride string // an address the person typed in Activity to replace the one in the answers
 }
 
 type SendRow struct {
@@ -79,6 +80,7 @@ type SendRow struct {
 	Error     string `json:"error"`
 	Attempts  int    `json:"attempts"`
 	UpdatedAt int64  `json:"updatedAt"`
+	FixedFrom string `json:"fixedFrom,omitempty"` // the address that was replaced, when one was
 }
 
 type Store struct{ db *sql.DB }
@@ -154,7 +156,38 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	for _, col := range []string{"to_override", "to_original"} {
+		if err := addColumn(db, "sends", col, "TEXT NOT NULL DEFAULT ''"); err != nil {
+			db.Close()
+			return nil, err
+		}
+	}
 	return &Store{db: db}, nil
+}
+
+// addColumn adds a column to a table made by an earlier version of the app, if it is not there yet.
+func addColumn(db *sql.DB, table, col, ddl string) error {
+	rows, err := db.Query(`SELECT name FROM pragma_table_info(?)`, table)
+	if err != nil {
+		return err
+	}
+	have := false
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			rows.Close()
+			return err
+		}
+		have = have || n == col
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if have {
+		return nil
+	}
+	_, err = db.Exec(`ALTER TABLE ` + table + ` ADD COLUMN ` + col + ` ` + ddl)
+	return err
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -413,9 +446,9 @@ func (s *Store) ClaimNext(now int64) (int64, bool, error) {
 func (s *Store) LoadJob(sendID int64) (*Job, error) {
 	var j Job
 	var qj, aj string
-	err := s.db.QueryRow(`SELECT s.id, s.attempts, f.id, f.title, f.recipient_question_id, f.questions_json, t.subject, t.body_text, r.answers_json
+	err := s.db.QueryRow(`SELECT s.id, s.attempts, f.id, f.title, f.recipient_question_id, f.questions_json, t.subject, t.body_text, r.answers_json, s.to_override
 		FROM sends s JOIN responses r ON r.id=s.response_id JOIN forms f ON f.id=r.form_id JOIN templates t ON t.form_id=f.id
-		WHERE s.id=?`, sendID).Scan(&j.SendID, &j.Attempts, &j.FormID, &j.FormTitle, &j.RecipientQ, &qj, &j.Subject, &j.Body, &aj)
+		WHERE s.id=?`, sendID).Scan(&j.SendID, &j.Attempts, &j.FormID, &j.FormTitle, &j.RecipientQ, &qj, &j.Subject, &j.Body, &aj, &j.ToOverride)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -477,6 +510,20 @@ func (s *Store) Resend(id int64) (bool, error) {
 
 // RecoverInterrupted marks sends left in "sending" by a crash as failed. It never retries them on its
 // own because Gmail may already have accepted the message.
+// ResendTo gives a failed or skipped email a corrected address and queues it again. The answer the person
+// gave is left as it was; only this one send uses the new address. It returns false when the send is not
+// failed or skipped (an email that already went out is never sent a second time).
+func (s *Store) ResendTo(id int64, addr string) (bool, error) {
+	res, err := s.db.Exec(`UPDATE sends SET status='pending', attempts=0, next_attempt_at=0, error='',
+		to_original=CASE WHEN to_override='' THEN to_addr ELSE to_original END, to_override=?, to_addr=?, updated_at=?
+		WHERE id=? AND status IN ('failed','skipped')`, addr, addr, time.Now().Unix(), id)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
 func (s *Store) RecoverInterrupted() (int64, error) {
 	res, err := s.db.Exec(`UPDATE sends SET status='failed',
 		error='The app closed while sending. It may or may not have gone out: check your Gmail Sent folder, then press Resend if it is missing.',
@@ -491,7 +538,8 @@ func (s *Store) ListSends(status string, limit int) ([]SendRow, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
-	rows, err := s.db.Query(`SELECT s.id, f.title, s.to_addr, s.subject, s.status, s.error, s.attempts, s.updated_at
+	rows, err := s.db.Query(`SELECT s.id, f.title, s.to_addr, s.subject, s.status, s.error, s.attempts, s.updated_at,
+		CASE WHEN s.to_override<>'' THEN s.to_original ELSE '' END
 		FROM sends s JOIN responses r ON r.id=s.response_id JOIN forms f ON f.id=r.form_id
 		WHERE (?='' OR s.status=?) ORDER BY s.id DESC LIMIT ?`, status, status, limit)
 	if err != nil {
@@ -501,7 +549,7 @@ func (s *Store) ListSends(status string, limit int) ([]SendRow, error) {
 	out := []SendRow{}
 	for rows.Next() {
 		var r SendRow
-		if err := rows.Scan(&r.ID, &r.Form, &r.To, &r.Subject, &r.Status, &r.Error, &r.Attempts, &r.UpdatedAt); err != nil {
+		if err := rows.Scan(&r.ID, &r.Form, &r.To, &r.Subject, &r.Status, &r.Error, &r.Attempts, &r.UpdatedAt, &r.FixedFrom); err != nil {
 			return nil, err
 		}
 		out = append(out, r)

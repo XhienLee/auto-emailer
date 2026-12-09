@@ -103,7 +103,7 @@ Bricolage Grotesque and Figtree (SIL Open Font License 1.1, from Google Fonts) a
 
 ## Pages
 
-- **Activity**: every reply sent, failed or skipped, with Resend and Export CSV.
+- **Activity**: every reply sent, failed or skipped, with Resend, Fix address and Export CSV. "Fix address" (on failed or skipped emails) lets you type the right address and send that email again. The answer on the form is not changed, only that one email uses the new address, and Activity keeps a note of the old one. An email that was already sent can never be redirected or sent twice.
 - **Forms**: each form's main email.
 - **Rules**: send a different email depending on an answer ("If Plan is Premium, send the VIP email"). Rules run top to bottom and the first match wins. Anyone who matches none gets the form's main email.
 - **Health**: four self-checks (Google sign-in, reading your form, sending email, saved data) with 90-day uptime bars, recent problems, and optional email alerts. A check is marked down only after several failures in a row.

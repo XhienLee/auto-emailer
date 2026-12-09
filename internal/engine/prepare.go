@@ -26,6 +26,9 @@ func shorten(s string, n int) string {
 // skip reason (and the cleaned recipient text for the log).
 func Prepare(j *store.Job, from string, now time.Time) (Prepared, string) {
 	rawTo := j.Answers[j.RecipientQ]
+	if j.ToOverride != "" {
+		rawTo = j.ToOverride // typed in Activity by the person, not by a plugin or the form
+	}
 	to, err := ValidateRecipient(rawTo)
 	if err != nil {
 		if err == ErrNoRecipient {
