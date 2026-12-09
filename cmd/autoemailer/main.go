@@ -52,6 +52,18 @@ func run(log *slog.Logger, dataDir string, noBrowser bool) error {
 		return fmt.Errorf("open database: %w", err)
 	}
 	defer st.Close()
+	// Credentials from the environment or the build win and cannot be changed in the app. Otherwise use the
+	// ones pasted into the app earlier, if any.
+	fixedCreds := cfg.ClientID != ""
+	if !fixedCreds {
+		if id := st.Setting("google_client_id"); id != "" {
+			if secret, err := vault.Load(httpapi.ClientSecretKey); err == nil {
+				cfg.ClientID, cfg.ClientSecret = id, secret
+			} else {
+				log.Warn("saved Google credentials not found in the keychain; enter them again in the app", "err", err)
+			}
+		}
+	}
 	if n, err := st.RecoverInterrupted(); err == nil && n > 0 {
 		log.Warn("some emails were interrupted last time and are marked failed", "count", n)
 	}
@@ -85,7 +97,7 @@ func run(log *slog.Logger, dataDir string, noBrowser bool) error {
 	if err != nil {
 		return err
 	}
-	api := &httpapi.Server{Store: st, Auth: auth, Sess: sess, Poller: poller, Worker: worker, Mon: mon, Log: log, UI: web.FS}
+	api := &httpapi.Server{Store: st, Auth: auth, Sess: sess, Poller: poller, Worker: worker, Mon: mon, Log: log, UI: web.FS, CredsLocked: fixedCreds}
 	hosts := []string{fmt.Sprintf("127.0.0.1:%d", port), fmt.Sprintf("localhost:%d", port)}
 	srv := &http.Server{
 		Handler:           httpapi.Guard(hosts, token, api.Handler()),

@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,14 +23,17 @@ import (
 )
 
 type Server struct {
-	Store  *store.Store
-	Auth   *google.Auth
-	Sess   *google.Session
-	Poller *engine.Poller
-	Worker *engine.Worker
-	Mon    *engine.Monitor
-	Log    *slog.Logger
-	UI     fs.FS
+	Store *store.Store
+	Auth  *google.Auth
+	// CredsLocked is true when the Google credentials came from the environment or the build, so the app
+	// must not offer to change them.
+	CredsLocked bool
+	Sess        *google.Session
+	Poller      *engine.Poller
+	Worker      *engine.Worker
+	Mon         *engine.Monitor
+	Log         *slog.Logger
+	UI          fs.FS
 
 	Office     *engine.OfficeInstaller // set by tests; otherwise made on first use from the data folder
 	officeOnce sync.Once
@@ -56,6 +60,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/forms/{id}/pdf/mode", s.setPDFMode)
 	mux.HandleFunc("PUT /api/forms/{id}/pdf/design", s.setPDFDoc)
 	mux.HandleFunc("GET /api/forms/{id}/pdf/design/logo", s.pdfLogo)
+	mux.HandleFunc("PUT /api/google/credentials", s.setCreds)
+	mux.HandleFunc("DELETE /api/google/credentials", s.clearCreds)
 	mux.HandleFunc("POST /api/auth/drive", s.authDrive)
 	mux.HandleFunc("POST /api/forms/{id}/pdf/slides/create", s.createSlides)
 	mux.HandleFunc("PUT /api/forms/{id}/pdf/slides/import", s.importSlides)
@@ -149,6 +155,8 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	sent, _ := s.Store.SentSince(time.Date(y, m, d, 0, 0, 0, 0, now.Location()).Unix())
 	writeJSON(w, 200, map[string]any{
 		"configured":  s.Auth.Configured(),
+		"credsLocked": s.CredsLocked,
+		"clientId":    s.Auth.ClientID(),
 		"connected":   s.Sess.Connected(),
 		"email":       s.Sess.Email(),
 		"needsReauth": s.Sess.NeedsReauth(),
@@ -903,4 +911,67 @@ func b01(v bool) string {
 		return "1"
 	}
 	return "0"
+}
+
+// ---- Google credentials pasted into the app ----
+
+// ClientSecretKey is the keychain entry that holds the pasted client secret. It cannot be an email address.
+const ClientSecretKey = "google-client-secret"
+
+var clientIDRe = regexp.MustCompile(`^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$`)
+
+func (s *Server) credsEditable(w http.ResponseWriter) bool {
+	if s.CredsLocked {
+		writeErr(w, 409, "These Google credentials were set when the app was started, so they cannot be changed here.")
+		return false
+	}
+	if s.Sess.Connected() {
+		writeErr(w, 409, "Disconnect Google first, then change the credentials.")
+		return false
+	}
+	return true
+}
+
+func (s *Server) setCreds(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		ClientID     string `json:"clientId"`
+		ClientSecret string `json:"clientSecret"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if !s.credsEditable(w) {
+		return
+	}
+	id, secret := strings.TrimSpace(in.ClientID), strings.TrimSpace(in.ClientSecret)
+	if !clientIDRe.MatchString(strings.ToLower(id)) || len(id) > 200 {
+		writeErr(w, 400, "That does not look like a Client ID. It is a long number and letters ending in .apps.googleusercontent.com.")
+		return
+	}
+	if len(secret) < 8 || len(secret) > 200 || strings.ContainsAny(secret, " \t\r\n") {
+		writeErr(w, 400, "That does not look like a Client secret. Copy it again from Google, with no spaces.")
+		return
+	}
+	id = strings.ToLower(id)
+	if err := vault.Save(ClientSecretKey, secret); err != nil {
+		s.Log.Error("keychain save failed", "err", err)
+		writeErr(w, 500, "Your computer’s password vault refused to store the secret, so nothing was saved.")
+		return
+	}
+	if err := s.Store.SetSetting("google_client_id", id); err != nil {
+		writeErr(w, 500, "Could not save that.")
+		return
+	}
+	s.Auth.SetClient(id, secret)
+	writeJSON(w, 200, map[string]any{"configured": true, "clientId": id})
+}
+
+func (s *Server) clearCreds(w http.ResponseWriter, r *http.Request) {
+	if !s.credsEditable(w) {
+		return
+	}
+	_ = vault.Delete(ClientSecretKey)
+	_ = s.Store.SetSetting("google_client_id", "")
+	s.Auth.SetClient("", "")
+	writeJSON(w, 200, map[string]bool{"configured": false})
 }

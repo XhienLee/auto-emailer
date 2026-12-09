@@ -116,7 +116,7 @@
           await api('/api/auth/disconnect', { method: 'POST' }); formsKey = ''; await refresh(); }) }, 'Disconnect'));
     }
     const b = $('#banner'); b.replaceChildren();
-    if (!S.configured) b.append(h('div', { class: 'banner bad', role: 'alert' }, 'This build has no Google credentials yet. See the README, step 2.'));
+    if (!S.configured) b.append(h('div', { class: 'banner bad', role: 'alert' }, 'Google is not set up yet. Add your Google credentials to sign in.', h('button', { class: 'btn sm', onclick: startWizard }, 'Set up Google')));
     else if (S.connected && S.needsReauth) b.append(h('div', { class: 'banner bad', role: 'alert' }, 'Google sign-in expired. No emails go out until you reconnect.', h('button', { class: 'btn sm', onclick: signIn }, 'Reconnect Google')));
     else if (S.connected && S.paused) b.append(h('div', { class: 'banner', role: 'status' }, 'Auto-reply is paused. New responses are saved but not emailed until you turn it back on.'));
   }
@@ -157,11 +157,48 @@
       h('h2', {}, 'Connect your Google account'),
       h('p', { class: 'mut' }, 'Emails are sent from your own Gmail address, so replies land in your inbox.'),
       h('ul', { class: 'perm' }, h('li', {}, 'Send emails for you'), h('li', {}, 'Read the questions and answers of forms you pick'), h('li', {}, 'Never read your inbox or other files')),
-      !S.configured ? h('p', { class: 'err', role: 'alert' }, 'This build has no Google credentials yet. See the README, step 2.') : null,
+      !S.configured ? credsPanel(true) : null,
       S.connected
         ? h('div', { class: 'who' }, icon('ok'), 'Connected as ' + S.email)
         : h('button', { class: 'gbtn', disabled: !S.configured, onclick: signIn }, 'Sign in with Google'),
+      S.configured && !S.connected && !S.credsLocked ? credsPanel(false) : null,
       h('div', { class: 'foot' }, skip, next));
+  }
+
+
+  // ---- Google credentials, pasted into the app ----
+  const ext = (href, text) => h('a', { href, target: '_blank', rel: 'noopener noreferrer' }, text);
+  function credsPanel(open) {
+    const id = h('input', { type: 'text', autocomplete: 'off', spellcheck: 'false', placeholder: '123456789-abc….apps.googleusercontent.com', 'aria-label': 'Client ID', value: '' });
+    const secret = h('input', { type: 'password', autocomplete: 'off', spellcheck: 'false', placeholder: 'GOCSPX-…', 'aria-label': 'Client secret', value: '' });
+    const err = h('p', { class: 'err', role: 'alert', hidden: true });
+    const save = h('button', { class: 'btn pri', type: 'button' }, 'Save and continue');
+    save.addEventListener('click', () => busy(save, 'Saving…', async () => {
+      err.hidden = true;
+      try { await api('/api/google/credentials', { method: 'PUT', body: { clientId: id.value, clientSecret: secret.value } }); wz.key = ''; await refresh(); toast('Saved. Now sign in with Google.'); }
+      catch (e) { err.textContent = e.message; err.hidden = false; }
+    }));
+    const steps = h('ol', { class: 'credsteps' },
+      h('li', {}, ext('https://console.cloud.google.com/projectcreate', 'Create a Google Cloud project'), ' (free). Any name is fine.'),
+      h('li', {}, 'Turn on these two services: ', ext('https://console.cloud.google.com/apis/library/gmail.googleapis.com', 'Gmail API'), ' and ', ext('https://console.cloud.google.com/apis/library/forms.googleapis.com', 'Google Forms API'),
+        '. For the Google Slides PDF option also turn on ', ext('https://console.cloud.google.com/apis/library/drive.googleapis.com', 'Drive API'), ' and ', ext('https://console.cloud.google.com/apis/library/slides.googleapis.com', 'Slides API'), '.'),
+      h('li', {}, 'Open the ', ext('https://console.cloud.google.com/auth/overview', 'consent screen settings'), '. Choose ', h('b', {}, 'External'), ', add your Gmail address as a ', h('b', {}, 'Test user'), ', and under Data access add the scopes ', h('code', {}, 'gmail.send'), ', ', h('code', {}, 'forms.body.readonly'), ' and ', h('code', {}, 'forms.responses.readonly'), '.'),
+      h('li', {}, 'Open ', ext('https://console.cloud.google.com/apis/credentials', 'Credentials'), ', press ', h('b', {}, 'Create credentials, OAuth client ID'), ', choose ', h('b', {}, 'Desktop app'), ', and copy the Client ID and Client secret here:'));
+    const body = h('div', { class: 'stack1' }, steps,
+      h('label', { class: 'f' }, 'Client ID', id), h('label', { class: 'f' }, 'Client secret', secret),
+      err, h('div', {}, save),
+      h('p', { class: 'mut' }, 'They are kept only on this computer (the secret in your system’s password vault). While Google shows “unverified app”, press Advanced, then continue. Only the Gmail addresses you list as Test users can sign in.'));
+    if (S.configured) {
+      const clear = h('button', { class: 'btn sm', type: 'button' }, 'Remove saved credentials');
+      clear.addEventListener('click', () => busy(clear, 'Removing…', async () => {
+        if (!confirm('Remove the saved Google credentials? You will need to enter them again to sign in.')) return;
+        try { await api('/api/google/credentials', { method: 'DELETE' }); wz.key = ''; await refresh(); } catch (e) { err.textContent = e.message; err.hidden = false; }
+      }));
+      body.append(h('div', {}, clear));
+    }
+    const box = h('details', { class: 'creds' }, h('summary', {}, S.configured ? 'Use different Google credentials (Client ID: ' + S.clientId.slice(0, 12) + '…)' : 'Set up Google access (one time, about 10 minutes)'), body);
+    box.open = !!open;
+    return box;
   }
 
   function stepForm() {
@@ -251,7 +288,7 @@
 
   function renderForms() {
     const box = $('#forms'); if (!S.connected) return;
-    const key = JSON.stringify([S.developer, S.pluginCount, S.pdfBrowser, S.office, S.officeFetch, S.officeOwn, S.driveFile, S.driveFull, S.forms.map((f) => [f.id, f.recipientQuestionId, f.paused, f.subject, f.body, f.pdf])]);
+    const key = JSON.stringify([S.developer, S.pluginCount, S.pdfBrowser, S.office, S.officeFetch, S.officeOwn, S.driveFile, S.driveFull, S.credsLocked, S.forms.map((f) => [f.id, f.recipientQuestionId, f.paused, f.subject, f.body, f.pdf])]);
     if (key === formsKey) return; // do not rebuild while someone is typing
     formsKey = key;
     box.replaceChildren(

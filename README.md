@@ -47,6 +47,8 @@ While the app is in Testing mode, Google makes sign-ins expire after 7 days and 
 
 ## 3. Run it
 
+The easiest way: just run the app (below) and follow **Set up Google access** on the first page. It has links to each Google page you need and two boxes to paste the Client ID and Client secret into. They are saved on this computer (the secret in your system's password vault), so no terminal commands are needed. The environment variables and build options below still work, and when they are used the app does not offer to change the credentials.
+
 Windows (PowerShell):
 ```
 $env:AUTOEMAILER_GOOGLE_CLIENT_ID="your-id.apps.googleusercontent.com"

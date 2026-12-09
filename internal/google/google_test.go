@@ -276,3 +276,22 @@ func TestImportPPTXUploadsWithConversionToSlides(t *testing.T) {
 		t.Fatalf("bad upload: %s\n%s", ctype, body)
 	}
 }
+
+func TestSetClientSwapsCredentialsAndCancelsAStartedSignIn(t *testing.T) {
+	a := NewAuth("", "", "http://127.0.0.1:1/cb")
+	if a.Configured() {
+		t.Fatal("empty credentials must not count as configured")
+	}
+	a.SetClient("id.apps.googleusercontent.com", "secret-secret")
+	if !a.Configured() || a.ClientID() != "id.apps.googleusercontent.com" {
+		t.Fatal("new credentials not used")
+	}
+	u := a.Start()
+	if !strings.Contains(u, "client_id=id.apps.googleusercontent.com") {
+		t.Fatalf("sign-in URL must use the new client id: %s", u)
+	}
+	a.SetClient("other.apps.googleusercontent.com", "x-secret-x")
+	if _, err := a.Finish(context.Background(), "whatever", "code"); err == nil {
+		t.Fatal("a sign-in started with the old credentials must not complete")
+	}
+}

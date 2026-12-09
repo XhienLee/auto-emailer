@@ -35,7 +35,7 @@ main{padding:60px max(clamp(18px,4vw,52px),76px) 60px clamp(18px,4vw,52px);max-w
 .row.split{justify-content:space-between}
 label.f{display:grid;gap:6px;font-weight:600;font-size:14px}
 .help{font-weight:400;color:var(--mut);font-size:13px}
-input[type=text],textarea,select{font-weight:400;width:100%;min-height:44px;padding:10px 12px;border:1px solid var(--line);border-radius:9px;background:var(--sf);color:var(--ink);font:inherit}
+input[type=text],input[type=password],textarea,select{font-weight:400;width:100%;min-height:44px;padding:10px 12px;border:1px solid var(--line);border-radius:9px;background:var(--sf);color:var(--ink);font:inherit}
 textarea{min-height:120px;resize:vertical;line-height:1.55}
 input[aria-invalid=true],textarea[aria-invalid=true]{border-color:var(--bad)}
 .err{color:var(--bad);font-size:14px}
@@ -181,3 +181,10 @@ textarea.code{width:100%;min-height:150px;max-height:none;resize:vertical;white-
 .btn.ghost{background:transparent;border-color:transparent;color:var(--ac)}.btn.ghost:hover{background:var(--ac-t)}
 .acts{display:flex;gap:4px;margin-top:8px;flex-wrap:wrap}.acts .btn{min-height:32px;padding:3px 11px;font-size:13px;white-space:nowrap}
 .acts .btn.ghost:first-child{margin-left:-11px}
+
+.creds{margin:14px 0;border:1px solid var(--line,#d8d8e0);border-radius:10px;padding:12px 14px}
+.creds>summary{cursor:pointer;font-weight:600}
+.creds .stack1{margin-top:12px}
+.credsteps{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:10px}
+.credsteps code{font-size:.9em}
+.credsteps a{color:var(--ac);text-decoration:underline}

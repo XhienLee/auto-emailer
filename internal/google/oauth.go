@@ -50,7 +50,23 @@ func NewAuth(clientID, clientSecret, redirectURL string) *Auth {
 	}}
 }
 
-func (a *Auth) Configured() bool { return a.cfg.ClientID != "" }
+func (a *Auth) conf() *oauth2.Config { a.mu.Lock(); defer a.mu.Unlock(); return a.cfg }
+
+func (a *Auth) Configured() bool { return a.conf().ClientID != "" }
+
+// ClientID is the Google client ID in use ("" if none). The secret is never exposed.
+func (a *Auth) ClientID() string { return a.conf().ClientID }
+
+// SetClient swaps in new Google credentials (for example ones the person pasted into the app). A sign-in that
+// was already started is cancelled, because it belongs to the old credentials.
+func (a *Auth) SetClient(id, secret string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	c := *a.cfg
+	c.ClientID, c.ClientSecret = id, secret
+	a.cfg = &c
+	a.state, a.verifier = "", ""
+}
 
 func randomString(n int) string {
 	b := make([]byte, n)
@@ -103,7 +119,7 @@ func (a *Auth) Finish(ctx context.Context, state, code string) (*oauth2.Token, e
 	if code == "" {
 		return nil, errors.New("Google did not return a sign-in code.")
 	}
-	tok, err := a.cfg.Exchange(ctx, code, oauth2.VerifierOption(verifier))
+	tok, err := a.conf().Exchange(ctx, code, oauth2.VerifierOption(verifier))
 	if err != nil {
 		return nil, errors.New("Google did not accept the sign-in. Start again from the app.")
 	}
@@ -118,7 +134,7 @@ func (a *Auth) Finish(ctx context.Context, state, code string) (*oauth2.Token, e
 
 // ClientFor returns an HTTP client that uses the given token (used once, right after sign-in).
 func (a *Auth) ClientFor(ctx context.Context, tok *oauth2.Token) *http.Client {
-	hc := a.cfg.Client(ctx, tok)
+	hc := a.conf().Client(ctx, tok)
 	hc.Timeout = 30 * time.Second
 	return hc
 }
