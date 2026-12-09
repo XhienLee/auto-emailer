@@ -250,7 +250,7 @@
 
   function renderForms() {
     const box = $('#forms'); if (!S.connected) return;
-    const key = JSON.stringify([S.developer, S.pluginCount, S.office, S.officeFetch, S.officeOwn, S.forms.map((f) => [f.id, f.recipientQuestionId, f.paused, f.subject, f.body, f.pptx])]);
+    const key = JSON.stringify([S.developer, S.pluginCount, S.pdfBrowser, S.office, S.officeFetch, S.officeOwn, S.forms.map((f) => [f.id, f.recipientQuestionId, f.paused, f.subject, f.body, f.pdf])]);
     if (key === formsKey) return; // do not rebuild while someone is typing
     formsKey = key;
     box.replaceChildren(
@@ -292,12 +292,121 @@
       err, h('div', { class: 'row' }, btn));
   }
 
+  // ---- PDF attachment (in-app template, printed by Chrome or Edge on this computer) ----
+  const PDF_COLORS = [['#4338CA', 'Purple'], ['#17703F', 'Green'], ['#B3261E', 'Red'], ['#8F5200', 'Amber'], ['#0E7490', 'Teal'], ['#16181F', 'Black']];
+  const MAX_LOGO = 300 * 1024;
+
+  function designEditor(f) {
+    const d = (f.pdf && f.pdf.design) || { filename: 'Your document', title: '', body: '', footer: '', color: PDF_COLORS[0][0], hasLogo: false };
+    const st = { color: d.color, logo: null /* new data URL */, removeLogo: false, existing: null };
+    const known = new Map(f.questions.map((q) => [q.title.toLowerCase(), q.title]));
+    const show = (t) => { const out = []; let last = 0; for (const m of t.matchAll(TOKEN_RE)) { out.push(t.slice(last, m.index)); const hit = known.get(m[1].trim().toLowerCase()); out.push(hit ? '[' + hit + ']' : m[0]); last = m.index + m[0].length; } out.push(t.slice(last)); return out.join(''); };
+
+    const on = h('input', { type: 'checkbox', role: 'switch', checked: f.pdf.mode === 'design' });
+    const filename = h('input', { type: 'text', maxlength: '100', value: d.filename, 'aria-label': 'PDF file name' });
+    const title = h('input', { type: 'text', maxlength: '120', value: d.title, 'aria-label': 'PDF title' });
+    const body = h('textarea', { 'aria-label': 'PDF text' }, d.body);
+    const footer = h('input', { type: 'text', maxlength: '300', value: d.footer, 'aria-label': 'PDF footer' });
+    const err = h('p', { class: 'err', role: 'alert', hidden: true });
+
+    // live preview, built from text nodes only
+    const pBar = h('div', { class: 'pbar' }), pLogo = h('img', { class: 'plogo', alt: '', hidden: true }), pTitle = h('div', { class: 'ptitle' }), pBody = h('div', { class: 'pbody' }), pFoot = h('div', { class: 'pfoot' });
+    const paper = h('div', { class: 'paper', 'aria-label': 'Preview of the PDF' }, pBar, pLogo, pTitle, pBody, pFoot);
+    const refreshPreview = () => {
+      paper.style.setProperty('--pc', st.color);
+      pTitle.textContent = show(title.value); pBody.textContent = show(body.value); pFoot.textContent = show(footer.value); pFoot.hidden = !footer.value.trim();
+      const src = st.logo || (!st.removeLogo && st.existing) || null; pLogo.hidden = !src; if (src) pLogo.setAttribute('src', src);
+    };
+    [title, body, footer].forEach((e) => e.addEventListener('input', refreshPreview));
+    if (d.hasLogo) api('/api/forms/' + f.id + '/pdf/design/logo').then((r) => { st.existing = r.data; refreshPreview(); }).catch(() => {});
+
+    const swatches = PDF_COLORS.map(([c, name]) => {
+      const b = h('button', { type: 'button', class: 'swatch', 'aria-label': name, 'aria-pressed': String(c === st.color), title: name });
+      b.style.setProperty('--sw', c);
+      b.addEventListener('click', () => { st.color = c; swatches.forEach((x) => x.setAttribute('aria-pressed', String(x === b))); refreshPreview(); });
+      return b;
+    });
+    const logoIn = h('input', { type: 'file', accept: 'image/png,image/jpeg', 'aria-label': 'Logo picture' });
+    logoIn.addEventListener('change', () => {
+      err.hidden = true; const file = logoIn.files[0]; if (!file) return;
+      if (!['image/png', 'image/jpeg'].includes(file.type)) { err.textContent = 'The logo must be a PNG or JPEG picture.'; err.hidden = false; logoIn.value = ''; return; }
+      if (file.size > MAX_LOGO) { err.textContent = 'The logo is too big. Use a picture under 300 KB.'; err.hidden = false; logoIn.value = ''; return; }
+      const rd = new FileReader(); rd.onload = () => { st.logo = String(rd.result); st.removeLogo = false; refreshPreview(); }; rd.readAsDataURL(file);
+    });
+    const noLogo = h('button', { class: 'btn sm', type: 'button', onclick: () => { st.logo = null; st.removeLogo = true; logoIn.value = ''; refreshPreview(); } }, 'Remove logo');
+    const chips = f.questions.map((q) => h('button', { class: 'chip', type: 'button', onclick: () => { body.setRangeText('{{' + q.title + '}}', body.selectionStart, body.selectionEnd, 'end'); body.focus(); refreshPreview(); } }, q.title));
+
+    const save = h('button', { class: 'btn', type: 'button' }, 'Save PDF settings');
+    save.addEventListener('click', () => busy(save, 'Saving…', async () => {
+      err.hidden = true;
+      try {
+        await api('/api/forms/' + f.id + '/pdf/design', { method: 'PUT', body: { filename: filename.value, title: title.value, body: body.value, footer: footer.value, color: st.color, logo: st.logo || '', removeLogo: st.removeLogo } });
+        await setPdfMode(f, 'design', on.checked);
+        formsKey = ''; await refresh(); toast(on.checked ? 'PDF attachment is on' : 'PDF attachment is off');
+      } catch (e) { err.textContent = e.message; err.hidden = false; }
+    }));
+    refreshPreview();
+    return h('div', { class: 'stack1' },
+      !S.pdfBrowser ? h('div', { class: 'banner', role: 'status' }, 'Making PDFs needs Google Chrome or Microsoft Edge on this computer, and none was found. Install one and reload this page.') : null,
+      h('label', { class: 'sw' }, 'Attach a PDF to each reply', on),
+      h('div', { class: 'two' },
+        h('div', { class: 'stack1' },
+          h('label', { class: 'f' }, 'File name', h('span', { class: 'help' }, 'Answers work here too, for example Certificate - {{Name}}. “.pdf” is added for you.'), filename),
+          h('label', { class: 'f' }, 'Title', title),
+          h('label', { class: 'f' }, 'Text', body),
+          h('div', { class: 'chips' }, h('span', { class: 'mut' }, 'Insert an answer:'), chips),
+          h('label', { class: 'f' }, 'Footer (optional)', footer),
+          h('div', { class: 'f' }, 'Colour', h('div', { class: 'swatches', role: 'group', 'aria-label': 'Colour' }, swatches)),
+          h('label', { class: 'f' }, 'Logo (optional, PNG or JPEG, under 300 KB)', logoIn), h('div', {}, noLogo)),
+        h('div', {}, h('div', { class: 'mut pvl' }, 'Preview'), paper)),
+      err, h('div', {}, save));
+  }
+
+  // ---- PDF attachment: one place, three ways to make it ----
+  // Turns this option on (and any other off), or turns the PDF off if this option was the active one.
+  async function setPdfMode(f, opt, on) {
+    const cur = f.pdf.mode;
+    const want = on ? opt : (cur === opt ? 'off' : cur);
+    if (want !== cur) await api('/api/forms/' + f.id + '/pdf/mode', { method: 'PUT', body: { mode: want } });
+  }
+
+  const pdfTab = new Map(); // which option's editor each form is showing
+
+  function pdfSection(f) {
+    const p = f.pdf || { mode: 'off' };
+    const OPTIONS = [
+      ['design', 'Design it here', 'Pick a title, text, colour and logo.', S.pdfBrowser ? '' : 'Needs Chrome or Edge', designEditor],
+      ['pptx', 'From a PowerPoint file', 'Use a page you made in PowerPoint.', S.office ? '' : 'Needs LibreOffice', pptxEditor],
+    ];
+    let cur = pdfTab.get(f.id) || (OPTIONS.some((o) => o[0] === p.mode) ? p.mode : 'design');
+    const holder = h('div', { class: 'optbody' });
+    const cards = OPTIONS.map(([key, title, hint, need]) => {
+      const c = h('button', { class: 'opt', type: 'button', role: 'radio', 'aria-checked': String(key === cur) },
+        h('b', {}, title), h('span', { class: 'mut' }, hint),
+        h('span', { class: 'tag' + (p.mode === key ? ' on' : need ? ' warn' : '') }, p.mode === key ? 'On' : need || 'Ready'));
+      c.addEventListener('click', () => { cur = key; pdfTab.set(f.id, key); show(); });
+      return c;
+    });
+    function show() {
+      stopOfficePoll();
+      cards.forEach((c, i) => c.setAttribute('aria-checked', String(OPTIONS[i][0] === cur)));
+      holder.replaceChildren(OPTIONS.find((o) => o[0] === cur)[4](f));
+    }
+    show();
+    return h('div', { class: 'pdfbox' },
+      h('h3', {}, 'PDF attachment'),
+      h('p', { class: 'mut' }, 'Optional. Each reply carries a PDF with the person’s answers filled in. It is made on this computer, so answers never leave it. Choose how to make it:'),
+      h('div', { class: 'opts', role: 'radiogroup', 'aria-label': 'How to make the PDF' }, cards),
+      holder,
+      h('p', { class: 'mut' }, 'Use “Send test to me” to receive a real PDF.'));
+  }
+
   // ---- PDF attachment from a PowerPoint file (filled in, then converted by LibreOffice on this computer) ----
   const MAX_PPTX = 15 * 1024 * 1024;
   const PPTX_MIME = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
 
   async function uploadPPTX(formId, file) {
-    const r = await fetch('/api/forms/' + formId + '/pptx/file?name=' + encodeURIComponent(file.name), {
+    const r = await fetch('/api/forms/' + formId + '/pdf/pptx/file?name=' + encodeURIComponent(file.name), {
       method: 'PUT', headers: { Authorization: 'Bearer ' + (sessionStorage.getItem(TK) || ''), 'Content-Type': PPTX_MIME }, body: file });
     let data = null; try { data = await r.json(); } catch (_) { /* no body */ }
     if (r.status === 401) { fatal('This tab’s session has ended. Open Auto Emailer again from the app.'); throw new Error('unauthorized'); }
@@ -352,10 +461,10 @@
     return h('div', { class: 'stack1' }, h('div', { class: 'row' }, go, stop), meter, status);
   }
 
-  function pptxSection(f) {
-    const d = f.pptx || { enabled: false, filename: 'Your document', hasTemplate: false, templateName: '', placeholders: [] };
+  function pptxEditor(f) {
+    const d = (f.pdf && f.pdf.pptx) || { filename: 'Your document', hasTemplate: false, templateName: '', placeholders: [] };
     const known = new Set(f.questions.map((q) => q.title.toLowerCase()));
-    const on = h('input', { type: 'checkbox', role: 'switch', checked: !!d.enabled });
+    const on = h('input', { type: 'checkbox', role: 'switch', checked: f.pdf.mode === 'pptx' });
     const filename = h('input', { type: 'text', maxlength: '100', value: d.filename, 'aria-label': 'PDF file name' });
     const err = h('p', { class: 'err', role: 'alert', hidden: true });
     const fail = (e) => { err.textContent = e.message; err.hidden = false; };
@@ -369,7 +478,7 @@
     });
     const drop = h('button', { class: 'btn sm', type: 'button' }, 'Remove file');
     drop.addEventListener('click', () => busy(drop, 'Removing…', async () => {
-      try { await api('/api/forms/' + f.id + '/pptx/file', { method: 'DELETE' }); formsKey = ''; await refresh(); toast('File removed'); } catch (e) { fail(e); }
+      try { await api('/api/forms/' + f.id + '/pdf/pptx/file', { method: 'DELETE' }); formsKey = ''; await refresh(); toast('File removed'); } catch (e) { fail(e); }
     }));
 
     const found = d.placeholders.map((t) => h('span', { class: 'ph' + (known.has(t.toLowerCase()) ? '' : ' bad') }, '{{' + t + '}}'));
@@ -379,7 +488,8 @@
     save.addEventListener('click', () => busy(save, 'Saving…', async () => {
       err.hidden = true;
       try {
-        await api('/api/forms/' + f.id + '/pptx', { method: 'PUT', body: { enabled: on.checked, filename: filename.value } });
+        await api('/api/forms/' + f.id + '/pdf/pptx', { method: 'PUT', body: { filename: filename.value } });
+        await setPdfMode(f, 'pptx', on.checked);
         formsKey = ''; await refresh(); toast(on.checked ? 'PDF attachment is on' : 'PDF attachment is off');
       } catch (e) { fail(e); }
     }));
@@ -406,9 +516,7 @@
         try { await api('/api/office', { method: 'DELETE' }); formsKey = ''; await refresh(); toast('Removed'); } catch (e2) { fail(e2); }
       }) }, 'Remove it')) : null;
 
-    return h('div', { class: 'pdfbox' },
-      h('h3', {}, 'PDF from a PowerPoint file'),
-      h('p', { class: 'mut' }, 'Optional. Design the page in PowerPoint and type {{Name}} (or any question’s title) where each person’s answer should go. Each reply carries it as a PDF. It is made on this computer, so answers never leave it.'),
+    return h('div', { class: 'stack1' },
       helpBox, ownCopy,
       h('label', { class: 'sw' }, 'Attach a PDF to each reply', on),
       h('label', { class: 'f' }, 'Your PowerPoint file', h('span', { class: 'help' }, 'A .pptx file under 15 MB. Fonts you use should be installed on this computer, or the PDF will use a similar one.'), pick),
@@ -417,8 +525,7 @@
         d.placeholders.length ? h('div', { class: 'chips' }, found) : h('span', { class: 'help' }, 'None. Type something like {{Name}} on a slide so each PDF is personal.')) : null,
       unknown.length ? h('p', { class: 'err', role: 'status' }, unknown.map((t) => '{{' + t + '}}').join(', ') + (unknown.length > 1 ? ' do not match any question on this form and will be left blank.' : ' does not match any question on this form and will be left blank.')) : null,
       h('label', { class: 'f' }, 'File name', h('span', { class: 'help' }, 'Answers work here too, for example Certificate - {{Name}}. “.pdf” is added for you.'), filename),
-      err, h('div', {}, save),
-      h('p', { class: 'mut' }, 'Use “Send test to me” to receive a real PDF.'));
+      err, h('div', {}, save));
   }
 
   function formPanel(f) {
@@ -467,7 +574,7 @@
       h('div', { class: 'chips' }, h('span', { class: 'mut' }, 'Insert an answer:'), chips),
       err,
       h('div', {}, h('h3', {}, 'Preview'), preview),
-      pptxSection(f),
+      pdfSection(f),
       h('div', { class: 'row' }, save, test, del));
   }
 

@@ -108,6 +108,7 @@ Bricolage Grotesque and Figtree (SIL Open Font License 1.1, from Google Fonts) a
 - **Rules**: send a different email depending on an answer ("If Plan is Premium, send the VIP email"). Rules run top to bottom and the first match wins. Anyone who matches none gets the form's main email.
 - **Health**: four self-checks (Google sign-in, reading your form, sending email, saved data) with 90-day uptime bars, recent problems, and optional email alerts. A check is marked down only after several failures in a row.
 - **PDF from PowerPoint** (on each form): design the page in PowerPoint, type `{{Name}}` where an answer should go, upload the .pptx, and every reply carries it as a PDF. Needs LibreOffice (free).
+- **PDF attachment** (on each form): turn on "Attach a PDF to each reply" and design the page in the app: file name, title, text, footer, colour and an optional logo. Answers are filled in the same way as in the email (`{{Name}}`). It is made on this computer, so answers never leave it.
 - **Plugins** (for developers): small scripts in a sandbox. See below.
 
 ## Plugins
@@ -146,3 +147,13 @@ Upload a .pptx on the Forms page. Anywhere a slide says `{{Name}}` (any question
 - **Safe by design:** the file must be a plain .pptx (macros are refused), is limited to 15 MB, and answers are escaped, cleaned and cut to 500 characters before going in. Conversion runs with its own private settings folder and is stopped after 90 seconds.
 - **Names split by formatting:** a placeholder is found even if PowerPoint split it into pieces (for example half in bold). The filled paragraph takes the formatting of its first piece.
 - **If the PDF can't be made** the email is not sent without it. It is marked failed in Activity and can be resent.
+## PDF attachments
+
+The PDF is drawn from a small page you edit on the Forms page and printed by Google Chrome or Microsoft Edge, which must be installed on the computer running Auto Emailer. The app looks for it by itself and shows a notice if none is found.
+
+How it stays safe and reliable:
+- Printing runs headless with the network blocked and a strict content policy, so nothing is fetched and no script can run.
+- Every answer is escaped before it is placed on the page.
+- File names are cleaned (no folders or odd characters) and ".pdf" is added.
+- If the PDF cannot be made, the email is not sent without it. It is marked failed in Activity so you can Resend it.
+- "Send test to me" sends a real PDF to your own address first.

@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -111,9 +110,9 @@ func (w *Worker) process(ctx context.Context, id int64) {
 		return
 	}
 
-	if job.PPTX.Enabled {
+	if job.PDF.Mode != store.PDFOff {
 		pctx, cancelPDF := context.WithTimeout(ctx, 2*time.Minute)
-		att, perr := MakePPTXPDF(pctx, w.DataDir, job.PPTX, job.Questions, job.Answers)
+		att, perr := MakeFormPDF(pctx, w.pdfDeps(), job.PDF, job.Questions, job.Answers)
 		cancelPDF()
 		if perr != nil {
 			w.pdfFailed(job, perr, p, now)
@@ -165,32 +164,6 @@ func (w *Worker) sendFailed(job *store.Job, err error, p Prepared, now time.Time
 		_ = w.Store.Requeue(job.SendID, now.Add(Backoff(job.Attempts)).Unix(), msg, false)
 	}
 	w.Log.Warn("send failed", "send", job.SendID, "kind", google.KindOf(err))
-}
-
-// FriendlyPDF explains a failure of the PDF step in one plain sentence.
-func FriendlyPDF(err error) string {
-	switch {
-	case errors.Is(err, ErrNoOffice):
-		return "Making the PDF needs LibreOffice (free) on this computer. Install it, then press Resend."
-	case errors.Is(err, context.DeadlineExceeded):
-		return "Making the PDF took too long. Trying again later."
-	}
-	return "Could not make the PDF: " + err.Error()
-}
-
-// pdfFailed handles a failure while making the PDF. An email that should carry a PDF is never sent without it.
-func (w *Worker) pdfFailed(job *store.Job, err error, p Prepared, now time.Time) {
-	msg := FriendlyPDF(err)
-	permanent := errors.Is(err, ErrNoOffice) || job.Attempts >= MaxAttempts
-	if permanent {
-		if job.Attempts >= MaxAttempts && !errors.Is(err, ErrNoOffice) {
-			msg = fmt.Sprintf("Gave up after %d tries. %s", job.Attempts, msg)
-		}
-		_ = w.Store.MarkFailed(job.SendID, msg, p.To, p.Subject)
-	} else {
-		_ = w.Store.Requeue(job.SendID, now.Add(Backoff(job.Attempts)).Unix(), msg, false)
-	}
-	w.Log.Warn("pdf failed", "send", job.SendID, "err", err)
 }
 
 // saveEML keeps a copy of every sent email at sent/YYYY-MM/<id>.eml. The file name is made from numbers only.

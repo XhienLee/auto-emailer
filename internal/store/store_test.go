@@ -226,15 +226,15 @@ func TestPPTXDefaultsKeepAndRemoveFile(t *testing.T) {
 	s := newStore(t)
 	f := addForm(t, s)
 	d, err := s.PPTX(f.ID)
-	if err != nil || d.Enabled || d.HasTemplate || d.Filename == "" || d.Placeholders == nil {
+	if err != nil || d.HasTemplate || d.Filename == "" || d.Placeholders == nil {
 		t.Fatalf("defaults: %+v %v", d, err)
 	}
 	file := []byte("PK-fake-pptx")
-	if err := s.SetPPTX(f.ID, PPTXDoc{Enabled: true, Filename: "Cert {{Name}}", Template: file, TemplateName: "a.pptx", Placeholders: []string{"Name"}}, false); err != nil {
+	if err := s.SetPPTX(f.ID, PPTXDoc{Filename: "Cert {{Name}}", Template: file, TemplateName: "a.pptx", Placeholders: []string{"Name"}}, false); err != nil {
 		t.Fatal(err)
 	}
 	// Changing only the settings must keep the stored file.
-	if err := s.SetPPTX(f.ID, PPTXDoc{Enabled: true, Filename: "Other"}, false); err != nil {
+	if err := s.SetPPTX(f.ID, PPTXDoc{Filename: "Other"}, false); err != nil {
 		t.Fatal(err)
 	}
 	meta, _ := s.PPTX(f.ID)
@@ -242,16 +242,84 @@ func TestPPTXDefaultsKeepAndRemoveFile(t *testing.T) {
 	if !meta.HasTemplate || meta.TemplateName != "a.pptx" || meta.Filename != "Other" || len(meta.Template) != 0 || string(full.Template) != string(file) || len(full.Placeholders) != 1 {
 		t.Fatalf("keep: meta=%+v full=%+v", meta, full)
 	}
-	if got, _ := s.Form(f.ID); !got.PPTX.HasTemplate || len(got.PPTX.Template) != 0 {
-		t.Fatalf("form listing must not carry the file: %+v", got.PPTX)
+	if got, _ := s.Form(f.ID); !got.PDF.PPTX.HasTemplate || len(got.PDF.PPTX.Template) != 0 {
+		t.Fatalf("form listing must not carry the file: %+v", got.PDF.PPTX)
 	}
 	if err := s.SetPPTX(f.ID, PPTXDoc{Filename: "Other"}, true); err != nil {
 		t.Fatal(err)
 	}
-	if gone, _ := s.PPTX(f.ID); gone.HasTemplate || gone.Enabled || gone.TemplateName != "" || len(gone.Placeholders) != 0 {
-		t.Fatalf("remove must clear the file and turn the PDF off: %+v", gone)
+	if gone, _ := s.PPTX(f.ID); gone.HasTemplate || gone.TemplateName != "" || len(gone.Placeholders) != 0 {
+		t.Fatalf("remove must clear the file: %+v", gone)
 	}
 	if err := s.SetPPTX(999, PPTXDoc{Filename: "x"}, false); err != ErrNotFound {
 		t.Fatalf("unknown form: %v", err)
+	}
+}
+
+func TestPDFDocDefaultsKeepAndRemoveLogo(t *testing.T) {
+	s := newStore(t)
+	f := addForm(t, s)
+	if d, _ := s.PDFDoc(f.ID); d.Color != PDFColors[0] || d.HasLogo {
+		t.Fatalf("defaults wrong: %+v", d)
+	}
+	d := PDFDoc{Filename: "F", Title: "T", Body: "B", Footer: "Z", Color: PDFColors[2], Logo: []byte{1, 2}, LogoMime: "image/png"}
+	if err := s.SetPDFDoc(f.ID, d, false); err != nil {
+		t.Fatal(err)
+	}
+	d.Logo, d.Title = nil, "T2" // saving again without a logo keeps the stored one
+	if err := s.SetPDFDoc(f.ID, d, false); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := s.PDFDoc(f.ID)
+	if !got.HasLogo || got.Title != "T2" || got.LogoMime != "image/png" {
+		t.Fatalf("logo should be kept: %+v", got)
+	}
+	_ = s.SetPDFDoc(f.ID, d, true)
+	if got, _ = s.PDFDoc(f.ID); got.HasLogo {
+		t.Fatal("logo should be removed")
+	}
+	if err := s.SetPDFDoc(999, d, false); err != ErrNotFound {
+		t.Fatalf("want ErrNotFound, got %v", err)
+	}
+}
+
+func TestPDFModeDefaultsSwitchesAndClearsWithItsFile(t *testing.T) {
+	s := newStore(t)
+	f := addForm(t, s)
+	if p, err := s.PDFSettings(f.ID); err != nil || p.Mode != PDFOff || p.Design.Color != PDFColors[0] || p.PPTX.HasTemplate {
+		t.Fatalf("defaults: %+v %v", p, err)
+	}
+	if err := s.SetPDFMode(f.ID, "slides-with-typo"); err == nil {
+		t.Fatal("unknown modes must be refused")
+	}
+	if err := s.SetPDFMode(999, PDFDesign); err != ErrNotFound {
+		t.Fatalf("unknown form: %v", err)
+	}
+	_ = s.SetPPTX(f.ID, PPTXDoc{Filename: "F", Template: []byte("x"), TemplateName: "a.pptx"}, false)
+	_ = s.SetPDFDoc(f.ID, PDFDoc{Filename: "F", Title: "T", Color: PDFColors[1]}, false)
+	if err := s.SetPDFMode(f.ID, PDFPPTX); err != nil {
+		t.Fatal(err)
+	}
+	// each option keeps its settings while another is active
+	_ = s.SetPDFMode(f.ID, PDFDesign)
+	p, _ := s.PDFSettings(f.ID)
+	if p.Mode != PDFDesign || !p.PPTX.HasTemplate || p.Design.Title != "T" {
+		t.Fatalf("settings must survive switching: %+v", p)
+	}
+	full, _ := s.PDFSettingsFull(f.ID)
+	if string(full.PPTX.Template) != "x" || len(p.PPTX.Template) != 0 {
+		t.Fatal("only the full read carries the file")
+	}
+	// removing the file the active mode relies on turns the mode off
+	_ = s.SetPDFMode(f.ID, PDFPPTX)
+	_ = s.SetPPTX(f.ID, PPTXDoc{Filename: "F"}, true)
+	if m, _ := s.PDFMode(f.ID); m != PDFOff {
+		t.Fatalf("mode after removing its file: %q", m)
+	}
+	// but another mode is left alone
+	_ = s.SetPDFMode(f.ID, PDFDesign)
+	_ = s.SetPPTX(f.ID, PPTXDoc{Filename: "F"}, true)
+	if m, _ := s.PDFMode(f.ID); m != PDFDesign {
+		t.Fatalf("design mode must stay: %q", m)
 	}
 }

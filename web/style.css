@@ -154,3 +154,24 @@ textarea.code{width:100%;min-height:150px;max-height:none;resize:vertical;white-
 .ph.bad{border-color:var(--bad,#B3261E);color:var(--bad,#B3261E)}
 .cmd{display:block;font:600 13px/1.4 ui-monospace,Menlo,Consolas,monospace;padding:8px 10px;border:1px solid var(--line);border-radius:8px;overflow-wrap:anywhere;user-select:all}
 .warnbox a.btn{justify-self:start;text-decoration:underline}
+/* pdf template */
+.paper{--pc:#4338CA;background:#fff;color:#16181F;border:1px solid var(--line);border-radius:6px;padding:0 18px 18px;min-height:280px;box-shadow:var(--sh);overflow:hidden;display:grid;align-content:start;gap:8px}
+.paper .pbar{height:6px;background:var(--pc);margin:0 -18px 10px}
+.paper .plogo{max-height:46px;max-width:140px;justify-self:start}
+.paper .ptitle{font:700 20px/1.2 "Bricolage Grotesque",sans-serif;color:var(--pc);overflow-wrap:anywhere}
+.paper .pbody{white-space:pre-wrap;font-size:13px;line-height:1.55;overflow-wrap:anywhere}
+.paper .pfoot{margin-top:10px;padding-top:6px;border-top:1px solid #DDE0E8;color:#555C6B;font-size:11px;overflow-wrap:anywhere}
+.swatches{display:flex;gap:8px;flex-wrap:wrap}
+.swatch{width:44px;height:44px;border-radius:50%;border:2px solid var(--line);background:var(--sw);cursor:pointer;padding:0}
+.swatch[aria-pressed=true]{outline:3px solid var(--ink);outline-offset:2px}
+.swatch:focus-visible{outline:3px solid var(--ac);outline-offset:2px}
+
+/* the PDF options */
+.opts{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}
+.opt{display:grid;gap:4px;text-align:left;font:inherit;color:var(--ink);background:var(--sf);border:1px solid var(--line);border-radius:12px;padding:12px 14px;cursor:pointer}
+.opt:hover{background:var(--ac-t)}.opt:focus-visible{outline:3px solid var(--ac);outline-offset:2px}
+.opt[aria-checked=true]{border-color:var(--ac);box-shadow:inset 0 0 0 1px var(--ac);background:var(--ac-t)}
+.opt .mut{font-size:14px}
+.tag{justify-self:start;font-size:13px;font-weight:600;border-radius:999px;padding:2px 10px;background:var(--ok-t);color:var(--ok)}
+.tag.warn{background:var(--warn-t);color:var(--warn)}.tag.on{background:var(--ac);color:var(--ac-ink)}
+.optbody{display:grid;gap:12px}

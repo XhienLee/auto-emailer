@@ -346,16 +346,3 @@ func MakePPTXPDF(ctx context.Context, dataDir string, d store.PPTXDoc, qs []stor
 	}
 	return Attachment{Name: PDFName(d.Filename, qs, answers), Type: "application/pdf", Data: pdf}, nil
 }
-
-// PDFName builds the attachment name from the template, with answers filled in and unsafe characters removed.
-func PDFName(tpl string, qs []store.Question, answers map[string]string) string {
-	id := func(s string) string { return s }
-	name := SafeFileName(Render(tpl, id, id, lookupBy(qs, answers)))
-	if name == "" {
-		name = "document"
-	}
-	if !strings.HasSuffix(strings.ToLower(name), ".pdf") {
-		name += ".pdf"
-	}
-	return name
-}

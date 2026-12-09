@@ -26,17 +26,17 @@ type Question struct {
 }
 
 type Form struct {
-	ID         int64      `json:"id"`
-	GoogleID   string     `json:"-"`
-	Title      string     `json:"title"`
-	RecipientQ string     `json:"recipientQuestionId"`
-	Checkpoint string     `json:"-"`
-	Paused     bool       `json:"paused"`
-	Questions  []Question `json:"questions"`
-	Subject    string     `json:"subject"`
-	Body       string     `json:"body"`
-	Rules      []Rule     `json:"rules"`
-	PPTX       PPTXDoc    `json:"pptx"`
+	ID         int64       `json:"id"`
+	GoogleID   string      `json:"-"`
+	Title      string      `json:"title"`
+	RecipientQ string      `json:"recipientQuestionId"`
+	Checkpoint string      `json:"-"`
+	Paused     bool        `json:"paused"`
+	Questions  []Question  `json:"questions"`
+	Subject    string      `json:"subject"`
+	Body       string      `json:"body"`
+	Rules      []Rule      `json:"rules"`
+	PDF        PDFSettings `json:"pdf"`
 }
 
 // Rule sends a different email when one answer matches. Rules run in order and the first match wins;
@@ -68,7 +68,7 @@ type Job struct {
 	Subject    string
 	Body       string
 	Rules      []Rule
-	PPTX       PPTXDoc
+	PDF        PDFSettings
 	Answers    map[string]string
 }
 
@@ -152,7 +152,7 @@ func Open(path string) (*Store, error) {
 			return nil, err
 		}
 	}
-	if _, err := db.Exec(schema + healthSchema + pluginSchema + pptxSchema); err != nil {
+	if _, err := db.Exec(schema + healthSchema + pluginSchema + pdfModeSchema + pdfDocSchema + pptxSchema); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -265,7 +265,7 @@ func (s *Store) Forms() ([]Form, error) {
 		if out[i].Rules, err = s.Rules(out[i].ID); err != nil {
 			return nil, err
 		}
-		if out[i].PPTX, err = s.PPTX(out[i].ID); err != nil {
+		if out[i].PDF, err = s.PDFSettings(out[i].ID); err != nil {
 			return nil, err
 		}
 	}
@@ -327,7 +327,7 @@ func (s *Store) Form(id int64) (*Form, error) {
 	if f.Rules, err = s.Rules(f.ID); err != nil {
 		return nil, err
 	}
-	f.PPTX, err = s.PPTX(f.ID)
+	f.PDF, err = s.PDFSettings(f.ID)
 	return f, err
 }
 
@@ -442,7 +442,7 @@ func (s *Store) LoadJob(sendID int64) (*Job, error) {
 	if j.Rules, err = s.Rules(j.FormID); err != nil {
 		return nil, err
 	}
-	if j.PPTX, err = s.PPTXFile(j.FormID); err != nil {
+	if j.PDF, err = s.PDFSettingsFull(j.FormID); err != nil {
 		return nil, err
 	}
 	return &j, nil

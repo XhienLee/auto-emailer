@@ -6,11 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"html"
-	"io"
 	"io/fs"
 	"log/slog"
 	"net/http"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -55,13 +53,16 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/forms/{id}", s.deleteForm)
 	mux.HandleFunc("POST /api/forms/{id}/test", s.testSend)
 	mux.HandleFunc("PUT /api/forms/{id}/rules", s.setRules)
+	mux.HandleFunc("PUT /api/forms/{id}/pdf/mode", s.setPDFMode)
+	mux.HandleFunc("PUT /api/forms/{id}/pdf/design", s.setPDFDoc)
+	mux.HandleFunc("GET /api/forms/{id}/pdf/design/logo", s.pdfLogo)
+	mux.HandleFunc("PUT /api/forms/{id}/pdf/pptx", s.setPPTX)
+	mux.HandleFunc("PUT /api/forms/{id}/pdf/pptx/file", s.uploadPPTX)
+	mux.HandleFunc("DELETE /api/forms/{id}/pdf/pptx/file", s.removePPTX)
 	mux.HandleFunc("GET /api/office", s.officeState)
 	mux.HandleFunc("POST /api/office/install", s.officeInstall)
 	mux.HandleFunc("POST /api/office/cancel", s.officeCancel)
 	mux.HandleFunc("DELETE /api/office", s.officeRemove)
-	mux.HandleFunc("PUT /api/forms/{id}/pptx", s.setPPTX)
-	mux.HandleFunc("PUT /api/forms/{id}/pptx/file", s.uploadPPTX)
-	mux.HandleFunc("DELETE /api/forms/{id}/pptx/file", s.removePPTX)
 
 	mux.HandleFunc("GET /api/health", s.health)
 	mux.HandleFunc("PUT /api/health/settings", s.healthSettings)
@@ -93,11 +94,16 @@ func writeErr(w http.ResponseWriter, status int, msg string) {
 }
 
 func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
+	return readJSONMax(w, r, v, 64<<10)
+}
+
+// readJSONMax is readJSON with a bigger body limit, for requests that carry a picture.
+func readJSONMax(w http.ResponseWriter, r *http.Request, v any, limit int64) bool {
 	if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
 		writeErr(w, http.StatusUnsupportedMediaType, "Expected JSON.")
 		return false
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
@@ -146,6 +152,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		"forms":       dtos,
 		"problems":    s.Store.OpenProblems(),
 		"developer":   s.Store.Setting("developer") == "1",
+		"pdfBrowser":  browserName(),
 		"office":      s.officeName(),
 		"officeFetch": s.officeFetchable(),
 		"officeOwn":   engine.InstalledOffice(s.dataDir()) != "",
@@ -419,17 +426,17 @@ func (s *Server) testSend(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 150*time.Second)
 	defer cancel()
-	if f.PPTX.Enabled {
-		doc, derr := s.Store.PPTXFile(id)
+	if f.PDF.Mode != store.PDFOff {
+		full, derr := s.Store.PDFSettingsFull(id)
 		if derr != nil {
-			writeErr(w, 500, "Could not read the PowerPoint file.")
+			writeErr(w, 500, "Could not read the PDF settings.")
 			return
 		}
 		sample := map[string]string{}
 		for _, q := range f.Questions {
 			sample[q.ID] = "[" + q.Title + "]"
 		}
-		att, perr := engine.MakePPTXPDF(ctx, s.dataDir(), doc, f.Questions, sample)
+		att, perr := engine.MakeFormPDF(ctx, engine.PDFDeps{DataDir: s.dataDir(), Client: s.Sess.Client}, full, f.Questions, sample)
 		if perr != nil {
 			writeErr(w, 502, engine.FriendlyPDF(perr))
 			return
@@ -831,214 +838,4 @@ func (s *Server) setDeveloper(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]bool{"developer": in.Enabled})
-}
-
-// ---- PDF attachment from an uploaded PowerPoint file ----
-
-func (s *Server) dataDir() string {
-	if s.Worker != nil {
-		return s.Worker.DataDir
-	}
-	return ""
-}
-
-func (s *Server) installer() *engine.OfficeInstaller {
-	s.officeOnce.Do(func() {
-		if s.Office == nil && s.dataDir() != "" {
-			s.Office = engine.NewOfficeInstaller(s.dataDir())
-		}
-	})
-	return s.Office
-}
-
-func (s *Server) officeFetchable() bool {
-	o := s.installer()
-	if o == nil {
-		return false
-	}
-	ok, _ := o.Supported()
-	return ok
-}
-
-func (s *Server) officeName() string {
-	p, err := engine.FindOffice(s.dataDir())
-	if err != nil {
-		return ""
-	}
-	return filepath.Base(p)
-}
-
-func (s *Server) setPPTX(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(r)
-	if !ok {
-		writeErr(w, 400, "Bad form id.")
-		return
-	}
-	var in struct {
-		Enabled  bool   `json:"enabled"`
-		Filename string `json:"filename"`
-	}
-	if !readJSON(w, r, &in) {
-		return
-	}
-	if _, err := s.Store.Form(id); err != nil {
-		writeErr(w, 404, "Form not found.")
-		return
-	}
-	cur, err := s.Store.PPTX(id)
-	if err != nil {
-		writeErr(w, 500, "Could not save that.")
-		return
-	}
-	in.Filename = strings.TrimSpace(in.Filename)
-	switch {
-	case in.Filename == "" || len(in.Filename) > 100:
-		writeErr(w, 400, "Type a file name for the PDF, for example Certificate - {{Name}}.")
-		return
-	case in.Enabled && !cur.HasTemplate:
-		writeErr(w, 400, "Upload your PowerPoint file first.")
-		return
-	}
-	if !s.checkTokens(w, id, engine.Tokens(in.Filename)) {
-		return
-	}
-	if err := s.Store.SetPPTX(id, store.PPTXDoc{Enabled: in.Enabled, Filename: in.Filename}, false); err != nil {
-		writeErr(w, 500, "Could not save that.")
-		return
-	}
-	saved, _ := s.Store.PPTX(id)
-	writeJSON(w, 200, saved)
-}
-
-// checkTokens answers 400 when a {{name}} does not match one of the form's questions.
-func (s *Server) checkTokens(w http.ResponseWriter, formID int64, tokens []string) bool {
-	f, err := s.Store.Form(formID)
-	if err != nil {
-		writeErr(w, 404, "Form not found.")
-		return false
-	}
-	titles := map[string]bool{}
-	for _, q := range f.Questions {
-		titles[strings.ToLower(strings.TrimSpace(q.Title))] = true
-	}
-	for _, t := range tokens {
-		if !titles[strings.ToLower(t)] {
-			writeErr(w, 400, "{{"+t+"}} does not match a question on the form.")
-			return false
-		}
-	}
-	return true
-}
-
-func (s *Server) uploadPPTX(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(r)
-	if !ok {
-		writeErr(w, 400, "Bad form id.")
-		return
-	}
-	if _, err := s.Store.Form(id); err != nil {
-		writeErr(w, 404, "Form not found.")
-		return
-	}
-	r.Body = http.MaxBytesReader(w, r.Body, engine.MaxPPTXBytes+1024)
-	data, err := io.ReadAll(r.Body)
-	if err != nil {
-		writeErr(w, 413, "That file is too big. Use a PowerPoint file under 15 MB.")
-		return
-	}
-	ph, err := engine.ScanPPTX(data)
-	if err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	name := engine.SafeFileName(r.URL.Query().Get("name"))
-	if !strings.HasSuffix(strings.ToLower(name), ".pptx") {
-		name = "presentation.pptx"
-	}
-	cur, _ := s.Store.PPTX(id)
-	if err := s.Store.SetPPTX(id, store.PPTXDoc{Enabled: cur.Enabled, Filename: cur.Filename, Template: data, TemplateName: name, Placeholders: ph}, false); err != nil {
-		writeErr(w, 500, "Could not save that.")
-		return
-	}
-	saved, _ := s.Store.PPTX(id)
-	writeJSON(w, 200, saved)
-}
-
-func (s *Server) removePPTX(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(r)
-	if !ok {
-		writeErr(w, 400, "Bad form id.")
-		return
-	}
-	cur, err := s.Store.PPTX(id)
-	if err != nil {
-		writeErr(w, 500, "Could not save that.")
-		return
-	}
-	if err := s.Store.SetPPTX(id, store.PPTXDoc{Filename: cur.Filename}, true); err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeErr(w, 404, "Form not found.")
-			return
-		}
-		writeErr(w, 500, "Could not save that.")
-		return
-	}
-	saved, _ := s.Store.PPTX(id)
-	writeJSON(w, 200, saved)
-}
-
-// ---- downloading LibreOffice for the person, on request ----
-
-func (s *Server) officeState(w http.ResponseWriter, r *http.Request) {
-	o := s.installer()
-	if o == nil {
-		writeJSON(w, 200, map[string]any{"supported": false, "why": "Not available.", "state": engine.InstallState{Phase: "idle"}})
-		return
-	}
-	ok, why := o.Supported()
-	writeJSON(w, 200, map[string]any{"supported": ok, "why": why, "state": o.State(), "found": s.officeName() != "", "own": engine.InstalledOffice(s.dataDir()) != ""})
-}
-
-// officeInstall starts the download. It only runs when the request says the person agreed.
-func (s *Server) officeInstall(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		Confirm bool `json:"confirm"`
-	}
-	if !readJSON(w, r, &in) {
-		return
-	}
-	if !in.Confirm {
-		writeErr(w, 400, "Nothing is downloaded until you agree.")
-		return
-	}
-	o := s.installer()
-	if o == nil {
-		writeErr(w, 409, "Not available.")
-		return
-	}
-	if err := o.Start(); err != nil {
-		writeErr(w, 409, err.Error())
-		return
-	}
-	writeJSON(w, 202, o.State())
-}
-
-func (s *Server) officeCancel(w http.ResponseWriter, r *http.Request) {
-	if o := s.installer(); o != nil {
-		o.Cancel()
-	}
-	writeJSON(w, 200, map[string]bool{"ok": true})
-}
-
-func (s *Server) officeRemove(w http.ResponseWriter, r *http.Request) {
-	o := s.installer()
-	if o == nil {
-		writeErr(w, 409, "Not available.")
-		return
-	}
-	if err := o.Remove(); err != nil {
-		writeErr(w, 409, err.Error())
-		return
-	}
-	writeJSON(w, 200, map[string]bool{"ok": true})
 }
