@@ -1,5 +1,5 @@
-autoemailer
-autoemailer.exe
+/autoemailer
+/autoemailer.exe
 *.db
 *.db-wal
 *.db-shm
