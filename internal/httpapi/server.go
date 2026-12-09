@@ -85,11 +85,16 @@ func writeErr(w http.ResponseWriter, status int, msg string) {
 }
 
 func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
+	return readJSONMax(w, r, v, 64<<10)
+}
+
+// readJSONMax is readJSON with a bigger body limit, for requests that carry a picture.
+func readJSONMax(w http.ResponseWriter, r *http.Request, v any, limit int64) bool {
 	if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
 		writeErr(w, http.StatusUnsupportedMediaType, "Expected JSON.")
 		return false
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
@@ -846,7 +851,7 @@ func (s *Server) setPDFDoc(w http.ResponseWriter, r *http.Request) {
 		Logo       string `json:"logo"` // a data: URL for a new logo; empty keeps the current one
 		RemoveLogo bool   `json:"removeLogo"`
 	}
-	if !readJSON(w, r, &in) {
+	if !readJSONMax(w, r, &in, 1<<20) {
 		return
 	}
 	f, err := s.Store.Form(id)

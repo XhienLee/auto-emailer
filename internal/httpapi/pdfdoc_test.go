@@ -56,3 +56,17 @@ func TestPDFDocValidation(t *testing.T) {
 		t.Fatalf("remove logo: %d %v", c, m)
 	}
 }
+
+func TestLogoJustUnderTheLimitIsAccepted(t *testing.T) {
+	h, id := docAPI(t)
+	path := "/api/forms/" + strconv.FormatInt(id, 10) + "/pdf"
+	ok := `"enabled":true,"filename":"a","title":"t","body":"x","footer":"","color":"#4338CA"`
+	big := append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 250<<10)...) // far more than the old 64 KB request limit
+	if c, m := call(h, "PUT", path, `{`+ok+`,"logo":"data:image/png;base64,`+base64.StdEncoding.EncodeToString(big)+`"}`); c != 200 || m["hasLogo"] != true {
+		t.Fatalf("250 KB logo: %d %v", c, m)
+	}
+	tooBig := append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 400<<10)...)
+	if c, m := call(h, "PUT", path, `{`+ok+`,"logo":"data:image/png;base64,`+base64.StdEncoding.EncodeToString(tooBig)+`"}`); c != 400 || !strings.Contains(m["error"].(string), "too big") {
+		t.Fatalf("400 KB logo must get the friendly size message: %d %v", c, m)
+	}
+}
