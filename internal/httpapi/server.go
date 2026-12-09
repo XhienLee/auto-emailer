@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"autoemailer/internal/engine"
@@ -31,6 +32,9 @@ type Server struct {
 	Mon    *engine.Monitor
 	Log    *slog.Logger
 	UI     fs.FS
+
+	Office     *engine.OfficeInstaller // set by tests; otherwise made on first use from the data folder
+	officeOnce sync.Once
 }
 
 // Handler returns the routes (without the Guard; main wraps it).
@@ -51,6 +55,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/forms/{id}", s.deleteForm)
 	mux.HandleFunc("POST /api/forms/{id}/test", s.testSend)
 	mux.HandleFunc("PUT /api/forms/{id}/rules", s.setRules)
+	mux.HandleFunc("GET /api/office", s.officeState)
+	mux.HandleFunc("POST /api/office/install", s.officeInstall)
+	mux.HandleFunc("POST /api/office/cancel", s.officeCancel)
+	mux.HandleFunc("DELETE /api/office", s.officeRemove)
 	mux.HandleFunc("PUT /api/forms/{id}/pptx", s.setPPTX)
 	mux.HandleFunc("PUT /api/forms/{id}/pptx/file", s.uploadPPTX)
 	mux.HandleFunc("DELETE /api/forms/{id}/pptx/file", s.removePPTX)
@@ -138,7 +146,9 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		"forms":       dtos,
 		"problems":    s.Store.OpenProblems(),
 		"developer":   s.Store.Setting("developer") == "1",
-		"office":      officeName(),
+		"office":      s.officeName(),
+		"officeFetch": s.officeFetchable(),
+		"officeOwn":   engine.InstalledOffice(s.dataDir()) != "",
 		"pluginCount": s.pluginCount(),
 	})
 }
@@ -419,7 +429,7 @@ func (s *Server) testSend(w http.ResponseWriter, r *http.Request) {
 		for _, q := range f.Questions {
 			sample[q.ID] = "[" + q.Title + "]"
 		}
-		att, perr := engine.MakePPTXPDF(ctx, doc, f.Questions, sample)
+		att, perr := engine.MakePPTXPDF(ctx, s.dataDir(), doc, f.Questions, sample)
 		if perr != nil {
 			writeErr(w, 502, engine.FriendlyPDF(perr))
 			return
@@ -825,8 +835,33 @@ func (s *Server) setDeveloper(w http.ResponseWriter, r *http.Request) {
 
 // ---- PDF attachment from an uploaded PowerPoint file ----
 
-func officeName() string {
-	p, err := engine.FindOffice()
+func (s *Server) dataDir() string {
+	if s.Worker != nil {
+		return s.Worker.DataDir
+	}
+	return ""
+}
+
+func (s *Server) installer() *engine.OfficeInstaller {
+	s.officeOnce.Do(func() {
+		if s.Office == nil && s.dataDir() != "" {
+			s.Office = engine.NewOfficeInstaller(s.dataDir())
+		}
+	})
+	return s.Office
+}
+
+func (s *Server) officeFetchable() bool {
+	o := s.installer()
+	if o == nil {
+		return false
+	}
+	ok, _ := o.Supported()
+	return ok
+}
+
+func (s *Server) officeName() string {
+	p, err := engine.FindOffice(s.dataDir())
 	if err != nil {
 		return ""
 	}
@@ -950,4 +985,60 @@ func (s *Server) removePPTX(w http.ResponseWriter, r *http.Request) {
 	}
 	saved, _ := s.Store.PPTX(id)
 	writeJSON(w, 200, saved)
+}
+
+// ---- downloading LibreOffice for the person, on request ----
+
+func (s *Server) officeState(w http.ResponseWriter, r *http.Request) {
+	o := s.installer()
+	if o == nil {
+		writeJSON(w, 200, map[string]any{"supported": false, "why": "Not available.", "state": engine.InstallState{Phase: "idle"}})
+		return
+	}
+	ok, why := o.Supported()
+	writeJSON(w, 200, map[string]any{"supported": ok, "why": why, "state": o.State(), "found": s.officeName() != "", "own": engine.InstalledOffice(s.dataDir()) != ""})
+}
+
+// officeInstall starts the download. It only runs when the request says the person agreed.
+func (s *Server) officeInstall(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Confirm bool `json:"confirm"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if !in.Confirm {
+		writeErr(w, 400, "Nothing is downloaded until you agree.")
+		return
+	}
+	o := s.installer()
+	if o == nil {
+		writeErr(w, 409, "Not available.")
+		return
+	}
+	if err := o.Start(); err != nil {
+		writeErr(w, 409, err.Error())
+		return
+	}
+	writeJSON(w, 202, o.State())
+}
+
+func (s *Server) officeCancel(w http.ResponseWriter, r *http.Request) {
+	if o := s.installer(); o != nil {
+		o.Cancel()
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (s *Server) officeRemove(w http.ResponseWriter, r *http.Request) {
+	o := s.installer()
+	if o == nil {
+		writeErr(w, 409, "Not available.")
+		return
+	}
+	if err := o.Remove(); err != nil {
+		writeErr(w, 409, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
 }

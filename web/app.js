@@ -250,7 +250,7 @@
 
   function renderForms() {
     const box = $('#forms'); if (!S.connected) return;
-    const key = JSON.stringify([S.developer, S.pluginCount, S.office, S.forms.map((f) => [f.id, f.recipientQuestionId, f.paused, f.subject, f.body, f.pptx])]);
+    const key = JSON.stringify([S.developer, S.pluginCount, S.office, S.officeFetch, S.officeOwn, S.forms.map((f) => [f.id, f.recipientQuestionId, f.paused, f.subject, f.body, f.pptx])]);
     if (key === formsKey) return; // do not rebuild while someone is typing
     formsKey = key;
     box.replaceChildren(
@@ -312,6 +312,46 @@
     return ['On Linux, use your software centre or package manager and install “libreoffice-impress”.', ''];
   }
 
+  let officeTimer = null;
+  const stopOfficePoll = () => { if (officeTimer) { clearInterval(officeTimer); officeTimer = null; } };
+  const RUNNING = ['downloading', 'verifying', 'unpacking'];
+  const mb = (n) => Math.round(n / 1048576) + ' MB';
+
+  // Asks first, then downloads LibreOffice from libreoffice.org into the app's own folder, with progress and Cancel.
+  function officeFetchBox() {
+    const status = h('p', { class: 'mut', role: 'status' });
+    const fill = h('i', {});
+    const meter = h('div', { class: 'bar', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-label': 'LibreOffice download', hidden: true }, fill);
+    const go = h('button', { class: 'btn pri sm', type: 'button' }, 'Download LibreOffice (about 350 MB)');
+    const stop = h('button', { class: 'btn sm', type: 'button', hidden: true }, 'Cancel');
+    const paint = (st) => {
+      const run = RUNNING.includes(st.phase);
+      go.hidden = run; stop.hidden = !run; meter.hidden = !run;
+      const pct = st.total ? Math.min(100, Math.round(st.done * 100 / st.total)) : 0;
+      fill.style.width = pct + '%'; meter.setAttribute('aria-valuenow', String(pct));
+      status.textContent = st.phase === 'downloading' ? 'Downloading… ' + mb(st.done) + (st.total ? ' of ' + mb(st.total) : '')
+        : st.phase === 'verifying' ? 'Checking the download…' : st.phase === 'unpacking' ? 'Unpacking. This can take a few minutes…' : st.phase === 'error' ? st.error : '';
+      status.className = st.phase === 'error' ? 'err' : 'mut';
+    };
+    const poll = async () => {
+      if (!status.isConnected) { stopOfficePoll(); return; }
+      try {
+        const r = await api('/api/office'); paint(r.state);
+        if (r.state.phase === 'done') { stopOfficePoll(); formsKey = ''; await refresh(); toast('LibreOffice is ready'); }
+        else if (!RUNNING.includes(r.state.phase)) stopOfficePoll();
+      } catch (_) { /* try again on the next tick */ }
+    };
+    const startPoll = () => { stopOfficePoll(); officeTimer = setInterval(poll, 1000); };
+    go.addEventListener('click', async () => {
+      if (!confirm('Download LibreOffice (about 350 MB) from libreoffice.org?\n\nIt is saved inside Auto Emailer’s own folder. Nothing else on this computer is changed, and you can remove it later.')) return;
+      try { await api('/api/office/install', { method: 'POST', body: { confirm: true } }); paint({ phase: 'downloading', done: 0, total: 0 }); startPoll(); }
+      catch (e) { status.textContent = e.message; status.className = 'err'; }
+    });
+    stop.addEventListener('click', () => api('/api/office/cancel', { method: 'POST' }).then(poll).catch(() => {}));
+    api('/api/office').then((r) => { paint(r.state); if (RUNNING.includes(r.state.phase)) startPoll(); }).catch(() => {});
+    return h('div', { class: 'stack1' }, h('div', { class: 'row' }, go, stop), meter, status);
+  }
+
   function pptxSection(f) {
     const d = f.pptx || { enabled: false, filename: 'Your document', hasTemplate: false, templateName: '', placeholders: [] };
     const known = new Set(f.questions.map((q) => q.title.toLowerCase()));
@@ -344,6 +384,7 @@
       } catch (e) { fail(e); }
     }));
 
+    stopOfficePoll();
     let helpBox = null;
     if (!S.office) {
       const [lead, cmd] = installHelp();
@@ -351,16 +392,24 @@
       again.addEventListener('click', () => busy(again, 'Checking…', async () => { await refresh(); if (!S.office) toast('LibreOffice still not found'); }));
       helpBox = h('div', { class: 'warnbox', role: 'status' },
         h('b', {}, 'LibreOffice is needed to make the PDF'),
-        h('span', {}, 'It is free and about 350 MB. Auto Emailer does not install it for you. Install it yourself, then press “Check again”.'),
-        h('a', { class: 'btn sm', href: 'https://www.libreoffice.org/download/download-libreoffice/', target: '_blank', rel: 'noopener noreferrer' }, 'Open the LibreOffice download page'),
-        h('span', {}, lead), cmd ? h('code', { class: 'cmd' }, cmd) : null,
-        h('div', {}, again));
+        S.officeFetch ? h('span', {}, 'It is free and about 350 MB. With your OK, Auto Emailer can download it from libreoffice.org and keep it in its own folder. Nothing else on this computer is changed, and you can remove it later.') : h('span', {}, 'It is free and about 350 MB. Install it yourself, then press “Check again”.'),
+        S.officeFetch ? officeFetchBox() : null,
+        h('details', {}, h('summary', {}, S.officeFetch ? 'Or install it yourself' : 'How to install it'),
+          h('div', { class: 'stack1' },
+            h('a', { class: 'btn sm', href: 'https://www.libreoffice.org/download/download-libreoffice/', target: '_blank', rel: 'noopener noreferrer' }, 'Open the LibreOffice download page'),
+            h('span', {}, lead), cmd ? h('code', { class: 'cmd' }, cmd) : null,
+            h('div', {}, again))));
     }
+    const ownCopy = S.office && S.officeOwn ? h('p', { class: 'mut' }, 'LibreOffice was downloaded by Auto Emailer. ',
+      h('button', { class: 'btn sm', type: 'button', onclick: (e) => busy(e.target, 'Removing…', async () => {
+        if (!confirm('Remove the LibreOffice that Auto Emailer downloaded? PDFs from PowerPoint will stop until it is installed again.')) return;
+        try { await api('/api/office', { method: 'DELETE' }); formsKey = ''; await refresh(); toast('Removed'); } catch (e2) { fail(e2); }
+      }) }, 'Remove it')) : null;
 
     return h('div', { class: 'pdfbox' },
       h('h3', {}, 'PDF from a PowerPoint file'),
       h('p', { class: 'mut' }, 'Optional. Design the page in PowerPoint and type {{Name}} (or any question’s title) where each person’s answer should go. Each reply carries it as a PDF. It is made on this computer, so answers never leave it.'),
-      helpBox,
+      helpBox, ownCopy,
       h('label', { class: 'sw' }, 'Attach a PDF to each reply', on),
       h('label', { class: 'f' }, 'Your PowerPoint file', h('span', { class: 'help' }, 'A .pptx file under 15 MB. Fonts you use should be installed on this computer, or the PDF will use a similar one.'), pick),
       d.hasTemplate ? h('div', { class: 'row' }, h('span', {}, 'Using: ', h('b', {}, d.templateName)), drop) : null,

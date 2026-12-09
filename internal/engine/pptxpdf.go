@@ -59,8 +59,9 @@ func officeCandidates() []string {
 	return out
 }
 
-// FindOffice returns the path of LibreOffice's launcher. AUTOEMAILER_OFFICE overrides the search.
-func FindOffice() (string, error) {
+// FindOffice returns the path of LibreOffice's launcher: AUTOEMAILER_OFFICE, then one installed on this
+// computer, then the copy this app downloaded into dataDir (if any).
+func FindOffice(dataDir string) (string, error) {
 	if p := os.Getenv("AUTOEMAILER_OFFICE"); p != "" {
 		if _, err := os.Stat(p); err == nil {
 			return p, nil
@@ -70,6 +71,9 @@ func FindOffice() (string, error) {
 		if st, err := os.Stat(p); err == nil && !st.IsDir() {
 			return p, nil
 		}
+	}
+	if p := InstalledOffice(dataDir); p != "" {
+		return p, nil
 	}
 	return "", ErrNoOffice
 }
@@ -324,11 +328,11 @@ func PPTXToPDF(ctx context.Context, office string, pptx []byte) ([]byte, error) 
 }
 
 // MakePPTXPDF fills the presentation with one person's answers and converts it to a PDF attachment.
-func MakePPTXPDF(ctx context.Context, d store.PPTXDoc, qs []store.Question, answers map[string]string) (Attachment, error) {
+func MakePPTXPDF(ctx context.Context, dataDir string, d store.PPTXDoc, qs []store.Question, answers map[string]string) (Attachment, error) {
 	if len(d.Template) == 0 {
 		return Attachment{}, errors.New("no PowerPoint file has been uploaded")
 	}
-	office, err := FindOffice()
+	office, err := FindOffice(dataDir)
 	if err != nil {
 		return Attachment{}, err
 	}

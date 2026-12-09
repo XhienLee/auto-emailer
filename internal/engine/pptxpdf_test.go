@@ -122,7 +122,7 @@ func TestMissingOffice(t *testing.T) {
 	if runtimeHasFixedOffice() {
 		t.Skip("LibreOffice is installed in a standard place")
 	}
-	_, err := MakePPTXPDF(context.Background(), store.PPTXDoc{Template: template(t)}, pptxQs, nil)
+	_, err := MakePPTXPDF(context.Background(), t.TempDir(), store.PPTXDoc{Template: template(t)}, pptxQs, nil)
 	if err != ErrNoOffice {
 		t.Fatalf("got %v", err)
 	}
@@ -141,12 +141,12 @@ func runtimeHasFixedOffice() bool {
 }
 
 func TestRealLibreOfficeMakesAFilledPDF(t *testing.T) {
-	if _, err := FindOffice(); err != nil {
+	if _, err := FindOffice(""); err != nil {
 		t.Skip("LibreOffice is not installed")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	att, err := MakePPTXPDF(ctx, store.PPTXDoc{Template: template(t), Filename: "Certificate - {{Name}}"}, pptxQs,
+	att, err := MakePPTXPDF(ctx, "", store.PPTXDoc{Template: template(t), Filename: "Certificate - {{Name}}"}, pptxQs,
 		map[string]string{"n": "Maya Reyes", "e": "maya@example.com"})
 	if err != nil {
 		t.Fatal(err)

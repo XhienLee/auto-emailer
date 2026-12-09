@@ -139,7 +139,9 @@ What keeps this safe:
 
 Upload a .pptx on the Forms page. Anywhere a slide says `{{Name}}` (any question's title), each person's answer is put in before the file is turned into a PDF and attached to their reply.
 
-- **LibreOffice is required** (free, about 350 MB). Auto Emailer looks for it itself and, if it is missing, shows a download link and the install command for your system. It never installs anything for you. Press "Check again" afterwards.
+- **LibreOffice is required** (free, about 350 MB). Auto Emailer looks for it itself. If it is missing, the page offers two ways:
+  - **Download it for me** (Windows and Mac): after you agree, the app downloads the official release from libreoffice.org into its own `office` folder inside the data folder, checks it against the checksum LibreOffice publishes, and unpacks it there. Nothing is installed system-wide, no administrator rights are needed, and "Remove it" deletes the folder. Nothing is downloaded until you press the button and confirm.
+  - **Install it yourself** (and on Linux): a download link and the install command for your system, then "Check again". A LibreOffice you installed yourself is always used first.
 - **Fonts and layout:** LibreOffice draws slides slightly differently from PowerPoint, and uses a similar font if yours is not installed on this computer. Use "Send test to me" to see the real PDF.
 - **Safe by design:** the file must be a plain .pptx (macros are refused), is limited to 15 MB, and answers are escaped, cleaned and cut to 500 characters before going in. Conversion runs with its own private settings folder and is stopped after 90 seconds.
 - **Names split by formatting:** a placeholder is found even if PowerPoint split it into pieces (for example half in bold). The filled paragraph takes the formatting of its first piece.

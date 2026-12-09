@@ -113,7 +113,7 @@ func (w *Worker) process(ctx context.Context, id int64) {
 
 	if job.PPTX.Enabled {
 		pctx, cancelPDF := context.WithTimeout(ctx, 2*time.Minute)
-		att, perr := MakePPTXPDF(pctx, job.PPTX, job.Questions, job.Answers)
+		att, perr := MakePPTXPDF(pctx, w.DataDir, job.PPTX, job.Questions, job.Answers)
 		cancelPDF()
 		if perr != nil {
 			w.pdfFailed(job, perr, p, now)
