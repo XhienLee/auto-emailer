@@ -6,8 +6,6 @@ A small program that runs on your own computer. When someone fills in your Googl
 
 Phase 1 covers: Google sign-in, adding a form, reading new responses, sending through Gmail, and an activity log with resend.
 
-**Nothing in this folder has been compiled or run yet.** Follow "Build and test" first and fix anything it reports.
-
 ## What you need
 
 - Go 1.22 or newer (https://go.dev/dl/)
@@ -175,6 +173,25 @@ Design the page in Google Slides, in your own Google Drive.
 - For each reply the app copies your template, fills in the answers, saves a PDF, and deletes the copy. Your template is never changed.
 - Answers do go to Google for this option (it is where the copy is made), which is the trade-off against the two options above.
 - **Advanced (turn on "Show developer features"):** use a deck you already have by pasting its link. This needs full Drive access, which Google treats as sensitive. It works for your own use, but if you share one app build with other people, Google will want to review it first.
+
+## Desktop behaviour
+
+- Opens in its own app window (Chrome or Edge, no address bar). It still runs on `127.0.0.1`, so the printed address works in any browser. Use `-browser` to open the normal browser instead, `-no-browser` to open nothing.
+- A tray icon (Windows and Linux) with Open, Open in browser and Quit. Without a tray service, such as WSL, it carries on without one. Use `-no-tray` to turn it off.
+- Starting it a second time reopens the running copy instead of starting another.
+
+## Trying it out
+
+`docs/sample-form.gs` is a Google Apps Script that makes a sample form (with an Email question) and a few fake responses in your own account. Steps are at the top of the file.
+
+## Automatic checks
+
+```
+go vet ./... && go test -race ./...      # unit tests
+node scripts/smoke.js ./autoemailer      # opens the real UI in a headless browser, fails on any error
+```
+
+GitHub Actions (`.github/workflows/ci.yml`) runs both, plus a Windows build, on every push.
 
 ## License
 

@@ -12,7 +12,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
@@ -20,6 +19,7 @@ import (
 	"time"
 
 	"autoemailer/internal/config"
+	"autoemailer/internal/desktop"
 	"autoemailer/internal/engine"
 	"autoemailer/internal/google"
 	"autoemailer/internal/httpapi"
@@ -30,20 +30,87 @@ import (
 
 func main() {
 	var dataDir string
-	var noBrowser bool
+	var noBrowser, noTray, inBrowser bool
 	flag.StringVar(&dataDir, "data-dir", "", "where to keep the database and sent copies (default: your user config folder)")
-	flag.BoolVar(&noBrowser, "no-browser", false, "do not open the browser; just print the address")
+	flag.BoolVar(&noBrowser, "no-browser", false, "do not open a window; just print the address")
+	flag.BoolVar(&noTray, "no-tray", false, "do not show a tray icon")
+	flag.BoolVar(&inBrowser, "browser", false, "open in your web browser instead of the app window")
 	flag.Parse()
 
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	if err := run(log, dataDir, noBrowser); err != nil {
-		log.Error("stopped", "err", err)
-		os.Exit(1)
+	if dataDir == "" {
+		d, err := config.DefaultDataDir()
+		if err != nil {
+			log.Error("stopped", "err", err)
+			os.Exit(1)
+		}
+		dataDir = d
+	}
+	show := func(u string) {
+		if inBrowser {
+			desktop.OpenBrowser(u)
+		} else {
+			desktop.OpenWindow(dataDir, u)
+		}
+	}
+	// A second launch brings the first one forward instead of starting another copy.
+	if u, ok := desktop.Existing(dataDir); ok {
+		fmt.Println("Auto Emailer is already running; opening it.")
+		if !noBrowser {
+			show(u)
+		}
+		return
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	ready := make(chan string, 1)
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, stop, log, dataDir, ready) }()
+
+	select {
+	case u := <-ready:
+		if !noBrowser {
+			show(u)
+		}
+		if !noTray {
+			// The tray loop must own this thread. It returns when Quit is chosen or the app stops.
+			t := desktop.Tray{
+				Icon:        trayIcon,
+				Open:        func() { show(u) },
+				OpenBrowser: func() { desktop.OpenBrowser(u) },
+				Quit:        stop,
+			}
+			if !t.Run(ctx) {
+				log.Info("no system tray here; running without one")
+			}
+		}
+		<-ctx.Done()
+		if err := <-done; err != nil {
+			log.Error("stopped", "err", err)
+			os.Exit(1)
+		}
+	case err := <-done:
+		if err != nil {
+			log.Error("stopped", "err", err)
+			os.Exit(1)
+		}
 	}
 }
 
-func run(log *slog.Logger, dataDir string, noBrowser bool) error {
-	cfg := &config.Config{DataDir: dataDir, NoBrowser: noBrowser}
+// trayIcon is the ICO on Windows and the PNG everywhere else.
+func trayIcon() []byte {
+	name := "tray.png"
+	if runtime.GOOS == "windows" {
+		name = "tray.ico"
+	}
+	b, _ := web.FS.ReadFile(name)
+	return b
+}
+
+// run starts everything and blocks until ctx ends. It sends the app address on ready once it is serving.
+func run(ctx context.Context, stop context.CancelFunc, log *slog.Logger, dataDir string, ready chan<- string) error {
+	cfg := &config.Config{DataDir: dataDir}
 	if err := cfg.Prepare(); err != nil {
 		return err
 	}
@@ -107,8 +174,6 @@ func run(log *slog.Logger, dataDir string, noBrowser bool) error {
 		IdleTimeout:       60 * time.Second,
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	go worker.Run(ctx)
 	go poller.Run(ctx)
 	go mon.Run(ctx)
@@ -121,11 +186,14 @@ func run(log *slog.Logger, dataDir string, noBrowser bool) error {
 
 	// The token travels in the URL fragment, which browsers never send to servers or put in referrers.
 	url := fmt.Sprintf("http://127.0.0.1:%d/#token=%s", port, token)
-	fmt.Println("Auto Emailer is running. Keep this window open.")
+	fmt.Println("Auto Emailer is running.")
 	fmt.Println("Open:", url)
-	if !cfg.NoBrowser {
-		openBrowser(url)
+	if remove, err := desktop.Publish(cfg.DataDir, url); err != nil {
+		log.Warn("could not record the running copy; a second launch will start another", "err", err)
+	} else {
+		defer remove()
 	}
+	ready <- url
 
 	<-ctx.Done()
 	shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -139,17 +207,4 @@ func randomToken() (string, error) {
 		return "", err
 	}
 	return base64.RawURLEncoding.EncodeToString(b), nil
-}
-
-func openBrowser(url string) {
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "windows":
-		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
-	case "darwin":
-		cmd = exec.Command("open", url)
-	default:
-		cmd = exec.Command("xdg-open", url)
-	}
-	_ = cmd.Start()
 }
