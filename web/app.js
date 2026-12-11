@@ -231,7 +231,7 @@
       h('label', { class: 'f' }, f ? 'Use a different form' : 'Link to your Google Form',
         h('span', { class: 'help', id: 'link-help' }, 'Open the form for editing and copy the address from the browser. It contains /edit.'), input),
       err, h('div', {}, add),
-      recip ? h('label', { class: 'f' }, 'Which question holds the person’s email?', h('span', { class: 'help' }, 'The reply goes only to this address.'), recip) : null,
+      recip ? h('label', { class: 'f' }, 'Which question holds the person’s email?', h('span', { class: 'help' }, 'The reply goes only to this address. The form needs a question that asks for an email address, or “Collect email addresses” turned on in its settings.'), recip) : null,
       h('div', { class: 'foot' }, h('button', { class: 'btn', onclick: () => go(0) }, 'Back'), next));
   }
 
@@ -712,7 +712,7 @@
     return h('section', { class: 'panel' },
       h('div', { class: 'row split' }, h('h2', {}, f.title), h('label', { class: 'sw' }, 'Auto-reply on', on)),
       f.lastError ? h('p', { class: 'err', role: 'alert' }, 'Last check failed: ' + f.lastError) : null,
-      h('label', { class: 'f' }, 'Which question holds the person’s email?', h('span', { class: 'help', id: 'rh' + f.id }, 'The reply goes only to this address.'), recip),
+      h('label', { class: 'f' }, 'Which question holds the person’s email?', h('span', { class: 'help', id: 'rh' + f.id }, 'The reply goes only to this address. The form needs a question that asks for an email address, or “Collect email addresses” turned on in its settings.'), recip),
       h('label', { class: 'f' }, 'Subject', subject),
       h('label', { class: 'f' }, 'Message', h('span', { class: 'help' }, 'Use the buttons below to drop in a person’s answer.'), body),
       h('div', { class: 'chips' }, h('span', { class: 'mut' }, 'Insert an answer:'), chips),
