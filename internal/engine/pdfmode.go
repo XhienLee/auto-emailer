@@ -32,6 +32,11 @@ func MakeFormPDF(ctx context.Context, deps PDFDeps, p store.PDFSettings, qs []st
 	switch p.Mode {
 	case store.PDFDesign:
 		return MakeBrowserPDF(ctx, p.Design, qs, answers)
+	case store.PDFTemplateMode:
+		if p.TemplateID == 0 {
+			return Attachment{}, errors.New("the saved template for this form was removed; pick another")
+		}
+		return MakeBrowserPDF(ctx, p.TemplateDoc, qs, answers)
 	case store.PDFPPTX:
 		return MakePPTXPDF(ctx, deps.DataDir, p.PPTX, qs, answers)
 	case store.PDFSlides:

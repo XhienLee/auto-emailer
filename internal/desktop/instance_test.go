@@ -98,3 +98,16 @@ func TestPublishIsOwnerOnly(t *testing.T) {
 		t.Fatalf("the record holds the access token and must be 0600, got %o", st.Mode().Perm())
 	}
 }
+
+func TestPrefsRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	if LoadPrefs(dir).UseBrowser {
+		t.Fatal("the app window is the default")
+	}
+	if err := SavePrefs(dir, Prefs{UseBrowser: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !LoadPrefs(dir).UseBrowser {
+		t.Fatal("the choice was not remembered")
+	}
+}

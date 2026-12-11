@@ -41,7 +41,10 @@ input[aria-invalid=true],textarea[aria-invalid=true]{border-color:var(--bad)}
 .err{color:var(--bad);font-size:14px}
 .perm{margin:0;padding-left:20px;display:grid;gap:4px;color:var(--mut)}
 .chips{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
-.chip{min-height:44px;padding:8px 16px;border:1px dashed var(--ac);background:var(--ac-t);color:var(--ink);border-radius:18px;cursor:pointer;font:inherit;font-size:13px;font-weight:500;max-width:100%;text-align:left;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
+.chip{min-height:44px;padding:8px 16px;border:1px dashed var(--ac);background:var(--ac-t);color:var(--ink);border-radius:18px;cursor:pointer;font:inherit;font-size:13px;font-weight:500;max-width:100%;text-align:left;overflow-wrap:anywhere}
+.chip .ct{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden}
+.fields{display:grid;gap:8px}.fhead .help{font-weight:400}
+.trow{display:flex;justify-content:space-between;align-items:center;gap:12px}
 .chip:hover{background:var(--ac);color:var(--ac-ink)}
 .mail{border:1px solid var(--line);border-radius:10px;overflow:hidden;background:#fff;color:#1b1b1b}
 .mail div{padding:10px 14px;border-bottom:1px solid #e3e3e3;font-size:13px;color:#555}
@@ -172,7 +175,7 @@ textarea.code{width:100%;min-height:150px;max-height:none;resize:vertical;white-
 .opt:hover{background:var(--ac-t)}.opt:focus-visible{outline:3px solid var(--ac);outline-offset:2px}
 .opt[aria-checked=true]{border-color:var(--ac);box-shadow:inset 0 0 0 1px var(--ac);background:var(--ac-t)}
 .opt .mut{font-size:14px;margin-bottom:10px}
-.tag{margin-top:auto;padding-top:0;display:inline-flex;align-items:center;min-height:26px;line-height:1.2;font-size:13px;font-weight:600;border-radius:999px;padding:0 12px;background:var(--ok-t);color:var(--ok)}
+.tag{margin-top:auto;padding-top:0;display:inline-flex;align-items:center;min-height:26px;line-height:1.25;font-size:13px;font-weight:600;border-radius:14px;padding:3px 12px;background:var(--ok-t);color:var(--ok)}
 .tag.warn{background:var(--warn-t);color:var(--warn)}.tag.on{background:var(--ac);color:var(--ac-ink)}
 .optbody{display:grid;gap:12px}
 

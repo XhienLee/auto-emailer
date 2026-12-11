@@ -49,6 +49,9 @@ func (s *Server) setPDFMode(w http.ResponseWriter, r *http.Request) {
 	case in.Mode == store.PDFDesign && strings.TrimSpace(p.Design.Title) == "" && strings.TrimSpace(p.Design.Body) == "":
 		writeErr(w, 400, "Add a title or some text to your page and save it first. Then turn the PDF on.")
 		return
+	case in.Mode == store.PDFTemplateMode && p.TemplateID == 0:
+		writeErr(w, 400, "Pick a saved template first. Then turn the PDF on.")
+		return
 	case in.Mode == store.PDFPPTX && !p.PPTX.HasTemplate:
 		writeErr(w, 400, "Upload your PowerPoint file first. Then turn the PDF on.")
 		return

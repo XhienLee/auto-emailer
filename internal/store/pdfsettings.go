@@ -16,6 +16,8 @@ const (
 	PDFOff    = "off"
 	PDFDesign = "design" // a page designed in the app, printed by Chrome or Edge
 	PDFPPTX   = "pptx"   // an uploaded PowerPoint file, converted by LibreOffice
+	// PDFTemplate uses a saved template from the Templates page.
+	PDFTemplateMode = "template"
 )
 
 // PDFSettings is everything about a form's PDF attachment. Each option keeps its own details, so switching
@@ -25,10 +27,15 @@ type PDFSettings struct {
 	Design PDFDoc    `json:"design"`
 	PPTX   PPTXDoc   `json:"pptx"`
 	Slides SlidesPDF `json:"slides"`
+	// TemplateID and TemplateName are the saved template this form uses, if any.
+	TemplateID   int64  `json:"templateId"`
+	TemplateName string `json:"templateName"`
+	// TemplateDoc is the template's design with its logo. Only filled by PDFSettingsFull.
+	TemplateDoc PDFDoc `json:"-"`
 }
 
 func ValidPDFMode(m string) bool {
-	return m == PDFOff || m == PDFDesign || m == PDFPPTX || m == PDFSlides
+	return m == PDFOff || m == PDFDesign || m == PDFPPTX || m == PDFSlides || m == PDFTemplateMode
 }
 
 func (s *Store) PDFMode(formID int64) (string, error) {
@@ -69,8 +76,19 @@ func (s *Store) PDFSettings(formID int64) (PDFSettings, error) {
 	if p.PPTX, err = s.PPTX(formID); err != nil {
 		return p, err
 	}
-	p.Slides, err = s.Slides(formID)
-	return p, err
+	if p.Slides, err = s.Slides(formID); err != nil {
+		return p, err
+	}
+	if p.TemplateID, err = s.FormTemplateID(formID); err != nil {
+		return p, err
+	}
+	if p.TemplateID != 0 {
+		var name string
+		if err := s.db.QueryRow(`SELECT name FROM pdf_templates WHERE id=?`, p.TemplateID).Scan(&name); err == nil {
+			p.TemplateName = name
+		}
+	}
+	return p, nil
 }
 
 // PDFSettingsFull is PDFSettings with the logo and the PowerPoint file, for making a PDF.
@@ -81,6 +99,13 @@ func (s *Store) PDFSettingsFull(formID int64) (PDFSettings, error) {
 	}
 	if p.PPTX, err = s.PPTXFile(formID); err != nil {
 		return p, err
+	}
+	if p.TemplateID != 0 {
+		t, err := s.PDFTemplate(p.TemplateID)
+		if err != nil {
+			return p, err
+		}
+		p.TemplateDoc = t.PDFDoc
 	}
 	return p, nil
 }

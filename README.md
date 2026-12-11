@@ -178,7 +178,12 @@ Design the page in Google Slides, in your own Google Drive.
 
 - Opens in its own app window (Chrome or Edge, no address bar). It still runs on `127.0.0.1`, so the printed address works in any browser. Use `-browser` to open the normal browser instead, `-no-browser` to open nothing.
 - A tray icon (Windows and Linux) with Open, Open in browser and Quit. Without a tray service, such as WSL, it carries on without one. Use `-no-tray` to turn it off.
+- The tray menu has **Always use my browser**. Turn it on and the app opens in your normal browser (with your own tabs and sign-ins) instead of its own window. The choice is remembered.
 - Starting it a second time reopens the running copy instead of starting another.
+
+## PDF templates
+
+The **Templates** page keeps PDF designs you make once (name, file name, title, text, colour, logo). On any form, under PDF attachment, choose **From a saved template** and pick one. This is separate from a form's own design, a PowerPoint file and Google Slides. Every `{{field}}` in a template must be a question on the form that uses it, and the app checks this when you pick it and when you edit it. A template that forms are using cannot be deleted.
 
 ## Trying it out
 

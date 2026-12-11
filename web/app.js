@@ -12,6 +12,14 @@
     const i = ta.selectionStart, prev = i > 0 ? ta.value[i - 1] : '';
     ta.setRangeText((prev && !/\s/.test(prev) ? ' ' : '') + '{{' + title + '}}', i, ta.selectionEnd, 'end'); ta.focus();
   }
+  // Long question titles (a whole consent paragraph, say) would stretch menus and buttons; show the start only.
+  const shorten = (t, n = 80) => (t.length > n ? t.slice(0, n - 1).trimEnd() + '…' : t);
+  // The "Insert a field" row: one button per question. Clicking drops {{question}} into the text.
+  function fieldChips(titles, onPick) {
+    return h('div', { class: 'fields' },
+      h('div', { class: 'mut fhead' }, 'Insert a field', h('span', { class: 'help' }, ' Click one to drop in what the person typed for that question. It is filled in when the email is sent.')),
+      h('div', { class: 'chips' }, titles.map((t) => h('button', { class: 'chip', type: 'button', title: t, onclick: () => onPick(t) }, h('span', { class: 'ct' }, t)))));
+  }
   function h(tag, props, ...kids) {
     const e = document.createElement(tag);
     for (const [k, v] of Object.entries(props || {})) {
@@ -24,7 +32,7 @@
     return e;
   }
 
-  let S = null, sends = [], filter = 'all', formsKey = '', view = null;
+  let S = null, sends = [], filter = 'all', formsKey = '', view = null, TEMPLATES = [];
   let fixing = { id: null, value: '' }; // the Activity row whose address is being corrected
   const wz = { step: 0, formId: null, subject: null, body: null, recipient: null, key: '' };
   const THEME = 'ae-theme';
@@ -78,19 +86,20 @@
     $('#app').replaceChildren(makeThemeBtn(), h('div', { class: 'app', id: 'shell' },
       h('nav', { class: 'rail', 'aria-label': 'Main' },
         h('div', { class: 'brand' }, icon('mail'), 'Auto Emailer'),
-        navBtn('activity', 'act', 'Activity'), navBtn('forms', 'form', 'Forms'), navBtn('rules', 'rule', 'Rules'), navBtn('health', 'health', 'Health'), navBtn('plugins', 'plug', 'Plugins'), 
+        navBtn('activity', 'act', 'Activity'), navBtn('forms', 'form', 'Forms'), navBtn('rules', 'rule', 'Rules'), navBtn('templates', 'form', 'Templates'), navBtn('health', 'health', 'Health'), navBtn('plugins', 'plug', 'Plugins'), 
         h('div', { class: 'status', id: 'status' })),
       h('main', {},
         h('div', { id: 'banner' }),
         h('section', { id: 'setup', hidden: true, 'aria-labelledby': 'h-setup' }),
         h('section', { id: 'forms', hidden: true, 'aria-labelledby': 'h-forms' }),
         h('section', { id: 'rules', hidden: true, 'aria-labelledby': 'h-rules' }),
+        h('section', { id: 'templates', hidden: true, 'aria-labelledby': 'h-tpl' }),
         h('section', { id: 'health', hidden: true, 'aria-labelledby': 'h-health' }),
         h('section', { id: 'plugins', hidden: true, 'aria-labelledby': 'h-plug' }),
         h('section', { id: 'activity', hidden: true, 'aria-labelledby': 'h-act' }))));
   }
   function navBtn(v, ic, label) {
-    return h('button', { class: 'nav', id: 'nav-' + v, 'data-view': v, onclick: () => { view = v; showView(); if (v === 'health') loadHealth(); if (v === 'plugins') loadPlugins(); } }, icon(ic), label, v === 'health' ? h('span', { class: 'badge', id: 'hbadge', hidden: true }) : null);
+    return h('button', { class: 'nav', id: 'nav-' + v, 'data-view': v, onclick: () => { view = v; showView(); if (v === 'health') loadHealth(); if (v === 'plugins') loadPlugins(); if (v === 'templates') loadTemplates(); } }, icon(ic), label, v === 'health' ? h('span', { class: 'badge', id: 'hbadge', hidden: true }) : null);
   }
   function showView() {
     if (view === null || (view !== 'setup' && !S.connected)) view = needsSetup() ? 'setup' : 'activity';
@@ -102,6 +111,7 @@
     document.querySelectorAll('.nav').forEach((n) => { if (n.dataset.view === view) n.setAttribute('aria-current', 'page'); else n.removeAttribute('aria-current'); });
     $('#forms').hidden = view !== 'forms';
     $('#rules').hidden = view !== 'rules';
+    $('#templates').hidden = view !== 'templates';
     $('#health').hidden = view !== 'health';
     $('#plugins').hidden = view !== 'plugins';
     $('#activity').hidden = view !== 'activity';
@@ -221,7 +231,7 @@
     }));
     const recip = f ? h('select', { id: 'recip' },
       h('option', { value: '', disabled: true, selected: !wz.recipient }, 'Choose a question…'),
-      f.questions.map((q) => h('option', { value: q.id, selected: q.id === wz.recipient }, q.title)),
+      f.questions.map((q) => h('option', { value: q.id, title: q.title, selected: q.id === wz.recipient }, shorten(q.title))),
       h('option', { value: '__respondent__', selected: wz.recipient === '__respondent__' }, 'The email the form collected automatically')) : null;
     if (recip) recip.addEventListener('change', () => { wz.recipient = recip.value; next.disabled = !recip.value; });
     const next = h('button', { class: 'btn pri', disabled: !f || !wz.recipient, onclick: () => go(2) }, 'Continue');
@@ -247,8 +257,7 @@
       out.push(hit ? '[' + hit + ']' : h('mark', {}, m[0])); last = m.index + m[0].length; } out.push(t.slice(last)); return out; };
     const refreshPreview = () => { wz.subject = subject.value; wz.body = body.value; pSub.replaceChildren('Subject: ', h('b', {}, prev(subject.value))); pBody.replaceChildren(...prev(body.value)); };
     subject.addEventListener('input', refreshPreview); body.addEventListener('input', refreshPreview); refreshPreview();
-    const chips = f.questions.map((q) => h('button', { class: 'chip', type: 'button', onclick: () => {
-      insertAnswer(body, q.title); refreshPreview(); }, title: q.title }, q.title));
+    const chips = fieldChips(f.questions.map((q) => q.title), (t) => { insertAnswer(body, t); refreshPreview(); });
     const err = h('p', { class: 'err', role: 'alert', hidden: true });
     const next = h('button', { class: 'btn pri' }, 'Continue');
     next.addEventListener('click', () => busy(next, 'Saving…', async () => {
@@ -262,7 +271,7 @@
         h('div', { class: 'stack1' },
           h('label', { class: 'f' }, 'Subject', h('span', { class: 'help' }, 'Use the buttons below to drop in a person’s answer.'), subject),
           h('label', { class: 'f' }, 'Message', body),
-          h('div', { class: 'chips' }, h('span', { class: 'mut' }, 'Insert an answer:'), chips)),
+          chips),
         h('div', {}, h('div', { class: 'mut pvl' }, 'Preview'), h('div', { class: 'mail', 'aria-live': 'polite' }, pSub, pBody))),
       err,
       h('div', { class: 'foot' }, h('button', { class: 'btn', onclick: () => go(1) }, 'Back'), next));
@@ -293,7 +302,7 @@
 
   function renderForms() {
     const box = $('#forms'); if (!S.connected) return;
-    const key = JSON.stringify([S.developer, S.pluginCount, S.pdfBrowser, S.office, S.officeFetch, S.officeOwn, S.driveFile, S.driveFull, S.credsLocked, S.forms.map((f) => [f.id, f.recipientQuestionId, f.paused, f.subject, f.body, f.pdf])]);
+    const key = JSON.stringify([S.developer, S.pluginCount, S.pdfBrowser, S.office, S.officeFetch, S.officeOwn, S.driveFile, S.driveFull, S.credsLocked, TEMPLATES.map((t) => [t.id, t.name]), S.forms.map((f) => [f.id, f.recipientQuestionId, f.paused, f.subject, f.body, f.pdf])]);
     if (key === formsKey) return; // do not rebuild while someone is typing
     formsKey = key;
     box.replaceChildren(
@@ -339,18 +348,19 @@
   const PDF_COLORS = [['#4338CA', 'Purple'], ['#17703F', 'Green'], ['#B3261E', 'Red'], ['#8F5200', 'Amber'], ['#0E7490', 'Teal'], ['#16181F', 'Black']];
   const MAX_LOGO = 300 * 1024;
 
-  function designEditor(f) {
-    const d = (f.pdf && f.pdf.design) || { filename: 'Your document', title: '', body: '', footer: '', color: PDF_COLORS[0][0], hasLogo: false };
+  // The design form used both for a form's own PDF and for saved templates.
+  // opts: { d: the design, fields: question titles for the buttons and preview, logoURL: where to fetch the saved logo, err }
+  function designFields(opts) {
+    const d = opts.d || { filename: 'Your document', title: '', body: '', footer: '', color: PDF_COLORS[0][0], hasLogo: false };
+    const err = opts.err;
     const st = { color: d.color, logo: null /* new data URL */, removeLogo: false, existing: null };
-    const known = new Map(f.questions.map((q) => [q.title.toLowerCase(), q.title]));
+    const known = new Map(opts.fields.map((t) => [t.toLowerCase(), t]));
     const show = (t) => { const out = []; let last = 0; for (const m of t.matchAll(TOKEN_RE)) { out.push(t.slice(last, m.index)); const hit = known.get(m[1].trim().toLowerCase()); out.push(hit ? '[' + hit + ']' : m[0]); last = m.index + m[0].length; } out.push(t.slice(last)); return out.join(''); };
 
-    const on = h('input', { type: 'checkbox', role: 'switch', checked: f.pdf.mode === 'design' });
     const filename = h('input', { type: 'text', maxlength: '100', value: d.filename, 'aria-label': 'PDF file name' });
     const title = h('input', { type: 'text', maxlength: '120', value: d.title, 'aria-label': 'PDF title' });
     const body = h('textarea', { 'aria-label': 'PDF text' }, d.body);
     const footer = h('input', { type: 'text', maxlength: '300', value: d.footer, 'aria-label': 'PDF footer' });
-    const err = h('p', { class: 'err', role: 'alert', hidden: true });
 
     // live preview, built from text nodes only
     const pBar = h('div', { class: 'pbar' }), pLogo = h('img', { class: 'plogo', alt: '', hidden: true }), pTitle = h('div', { class: 'ptitle' }), pBody = h('div', { class: 'pbody' }), pFoot = h('div', { class: 'pfoot' });
@@ -361,7 +371,7 @@
       const src = st.logo || (!st.removeLogo && st.existing) || null; pLogo.hidden = !src; if (src) pLogo.setAttribute('src', src);
     };
     [title, body, footer].forEach((e) => e.addEventListener('input', refreshPreview));
-    if (d.hasLogo) api('/api/forms/' + f.id + '/pdf/design/logo').then((r) => { st.existing = r.data; refreshPreview(); }).catch(() => {});
+    if (d.hasLogo && opts.logoURL) api(opts.logoURL).then((r) => { st.existing = r.data; refreshPreview(); }).catch(() => {});
 
     const swatches = PDF_COLORS.map(([c, name]) => {
       const b = h('button', { type: 'button', class: 'swatch', 'aria-label': name, 'aria-pressed': String(c === st.color), title: name });
@@ -377,32 +387,65 @@
       const rd = new FileReader(); rd.onload = () => { st.logo = String(rd.result); st.removeLogo = false; refreshPreview(); }; rd.readAsDataURL(file);
     });
     const noLogo = h('button', { class: 'btn sm', type: 'button', onclick: () => { st.logo = null; st.removeLogo = true; logoIn.value = ''; refreshPreview(); } }, 'Remove logo');
-    const chips = f.questions.map((q) => h('button', { class: 'chip', type: 'button', onclick: () => { insertAnswer(body, q.title); refreshPreview(); }, title: q.title }, q.title));
+    const chips = fieldChips(opts.fields, (t) => { insertAnswer(body, t); refreshPreview(); });
+    refreshPreview();
+    const node = h('div', { class: 'two' },
+      h('div', { class: 'stack1' },
+        h('label', { class: 'f' }, 'File name', h('span', { class: 'help' }, 'Fields work here too, for example Certificate - {{Name}}. “.pdf” is added for you.'), filename),
+        h('label', { class: 'f' }, 'Title', title),
+        h('label', { class: 'f' }, 'Text', body),
+        chips,
+        h('label', { class: 'f' }, 'Footer (optional)', footer),
+        h('div', { class: 'f' }, 'Colour', h('div', { class: 'swatches', role: 'group', 'aria-label': 'Colour' }, swatches)),
+        h('label', { class: 'f' }, 'Logo (optional, PNG or JPEG, under 300 KB)', logoIn), h('div', {}, noLogo)),
+      h('div', {}, h('div', { class: 'mut pvl' }, 'Preview'), paper));
+    return { node, values: () => ({ filename: filename.value, title: title.value, body: body.value, footer: footer.value, color: st.color, logo: st.logo || '', removeLogo: st.removeLogo }) };
+  }
 
+  function designEditor(f) {
+    const d = (f.pdf && f.pdf.design) || null;
+    const on = h('input', { type: 'checkbox', role: 'switch', checked: f.pdf.mode === 'design' });
+    const err = h('p', { class: 'err', role: 'alert', hidden: true });
+    const ed = designFields({ d, fields: f.questions.map((q) => q.title), logoURL: '/api/forms/' + f.id + '/pdf/design/logo', err });
     const save = h('button', { class: 'btn', type: 'button' }, 'Save PDF settings');
     save.addEventListener('click', () => busy(save, 'Saving…', async () => {
       err.hidden = true;
       try {
-        await api('/api/forms/' + f.id + '/pdf/design', { method: 'PUT', body: { filename: filename.value, title: title.value, body: body.value, footer: footer.value, color: st.color, logo: st.logo || '', removeLogo: st.removeLogo } });
+        await api('/api/forms/' + f.id + '/pdf/design', { method: 'PUT', body: ed.values() });
         await setPdfMode(f, 'design', on.checked);
         formsKey = ''; await refresh(); toast(on.checked ? 'PDF attachment is on' : 'PDF attachment is off');
       } catch (e) { err.textContent = e.message; err.hidden = false; }
     }));
-    refreshPreview();
     return h('div', { class: 'stack1' },
       !S.pdfBrowser ? h('div', { class: 'banner', role: 'status' }, 'Making PDFs needs Google Chrome or Microsoft Edge on this computer, and none was found. Install one and reload this page.') : null,
       h('label', { class: 'sw' }, 'Attach a PDF to each reply', on),
-      h('div', { class: 'two' },
-        h('div', { class: 'stack1' },
-          h('label', { class: 'f' }, 'File name', h('span', { class: 'help' }, 'Answers work here too, for example Certificate - {{Name}}. “.pdf” is added for you.'), filename),
-          h('label', { class: 'f' }, 'Title', title),
-          h('label', { class: 'f' }, 'Text', body),
-          h('div', { class: 'chips' }, h('span', { class: 'mut' }, 'Insert an answer:'), chips),
-          h('label', { class: 'f' }, 'Footer (optional)', footer),
-          h('div', { class: 'f' }, 'Colour', h('div', { class: 'swatches', role: 'group', 'aria-label': 'Colour' }, swatches)),
-          h('label', { class: 'f' }, 'Logo (optional, PNG or JPEG, under 300 KB)', logoIn), h('div', {}, noLogo)),
-        h('div', {}, h('div', { class: 'mut pvl' }, 'Preview'), paper)),
-      err, h('div', {}, save));
+      ed.node, err, h('div', {}, save));
+  }
+
+  // ---- PDF attachment from a saved template (made on the Templates page) ----
+  function templateEditor(f) {
+    const on = h('input', { type: 'checkbox', role: 'switch', checked: f.pdf.mode === 'template' });
+    const err = h('p', { class: 'err', role: 'alert', hidden: true });
+    const pick = h('select', { id: 'tplpick-' + f.id, 'aria-label': 'Saved template' },
+      h('option', { value: '', disabled: true, selected: !f.pdf.templateId }, TEMPLATES.length ? 'Choose a template…' : 'No templates yet'),
+      TEMPLATES.map((t) => h('option', { value: String(t.id), selected: t.id === f.pdf.templateId }, t.name)));
+    const save = h('button', { class: 'btn', type: 'button' }, 'Use this template');
+    save.addEventListener('click', () => busy(save, 'Saving…', async () => {
+      err.hidden = true;
+      try {
+        if (!pick.value) throw new Error('Choose a template first.');
+        await api('/api/forms/' + f.id + '/pdf/template', { method: 'PUT', body: { templateId: Number(pick.value) } });
+        await setPdfMode(f, 'template', on.checked);
+        formsKey = ''; await refresh(); toast(on.checked ? 'PDF attachment is on' : 'Template chosen');
+      } catch (e) { err.textContent = e.message; err.hidden = false; }
+    }));
+    const go = h('button', { class: 'btn', type: 'button', onclick: () => { view = 'templates'; showView(); loadTemplates(); } }, 'Open the Templates page');
+    return h('div', { class: 'stack1' },
+      !S.pdfBrowser ? h('div', { class: 'banner', role: 'status' }, 'Making PDFs needs Google Chrome or Microsoft Edge on this computer, and none was found. Install one and reload this page.') : null,
+      h('p', { class: 'mut' }, 'Templates are designs you make once on the Templates page and reuse on any form. Every field in the template must be a question on this form.'),
+      h('label', { class: 'f' }, 'Template', pick),
+      h('label', { class: 'sw' }, 'Attach a PDF to each reply', on),
+      err, h('div', { class: 'row' }, save, go));
   }
 
   // ---- PDF attachment: one place, three ways to make it ----
@@ -419,6 +462,7 @@
     const p = f.pdf || { mode: 'off' };
     const OPTIONS = [
       ['design', 'Design it here', 'Pick a title, text, colour and logo.', S.pdfBrowser ? '' : 'Needs Chrome or Edge', designEditor],
+      ['template', 'From a saved template', 'Reuse a design from the Templates page.', S.pdfBrowser ? '' : 'Needs Chrome or Edge', templateEditor],
       ['pptx', 'From a PowerPoint file', 'Use a page you made in PowerPoint.', S.office ? '' : 'Needs LibreOffice', pptxEditor],
       ['slides', 'From Google Slides', 'Design it in Google Slides, in your own Drive.', S.driveFile ? '' : 'Needs Google Drive access', slidesEditor],
     ];
@@ -443,6 +487,56 @@
       h('div', { class: 'opts', role: 'radiogroup', 'aria-label': 'How to make the PDF' }, cards),
       holder,
       h('p', { class: 'mut' }, 'Use “Send test to me” to receive a real PDF.'));
+  }
+
+
+  // ---- Templates page: PDF designs made once, used by any form ----
+  const tv = { editing: null /* null = list, 0 = new, id = editing */ };
+
+  async function loadTemplates() {
+    try { TEMPLATES = await api('/api/pdf-templates'); } catch (_) { return; }
+    drawTemplates();
+  }
+
+  function drawTemplates() {
+    const box = $('#templates'); if (!S || !S.connected) return;
+    const done = async (msg) => { tv.editing = null; formsKey = ''; await loadTemplates(); await refresh(); if (msg) toast(msg); };
+    if (tv.editing !== null) { box.replaceChildren(templateForm(tv.editing, done)); return; }
+    const rows = TEMPLATES.map((t) => {
+      const del = h('button', { class: 'btn sm danger', type: 'button', disabled: t.uses > 0, title: t.uses ? 'Forms still use it' : '' }, 'Delete');
+      del.addEventListener('click', () => busy(del, 'Deleting…', async () => {
+        if (!confirm('Delete the template “' + t.name + '”?')) return;
+        try { await api('/api/pdf-templates/' + t.id, { method: 'DELETE' }); await done('Template deleted'); } catch (e) { toast(e.message); }
+      }));
+      return h('div', { class: 'panel trow' },
+        h('div', {}, h('b', {}, t.name), h('div', { class: 'mut' }, t.title ? '“' + shorten(t.title, 60) + '”' : 'No title', ' · ', t.uses ? 'used by ' + t.uses + (t.uses === 1 ? ' form' : ' forms') : 'not used yet')),
+        h('div', { class: 'row' }, h('button', { class: 'btn sm', type: 'button', onclick: () => { tv.editing = t.id; drawTemplates(); } }, 'Edit'), del));
+    });
+    box.replaceChildren(
+      h('div', { class: 'head' }, h('div', {}, h('h1', { id: 'h-tpl' }, 'Templates'), h('p', { class: 'mut' }, 'Design a PDF once, then pick it on any form under PDF attachment.')),
+        h('button', { class: 'btn pri', onclick: () => { tv.editing = 0; drawTemplates(); } }, 'New template')),
+      h('div', { class: 'stack' }, rows.length ? rows : h('section', { class: 'panel' }, h('p', { class: 'mut' }, 'No templates yet. Press New template to make your first one.'))));
+  }
+
+  function templateForm(id, done) {
+    const t = id ? TEMPLATES.find((x) => x.id === id) : null;
+    const err = h('p', { class: 'err', role: 'alert', hidden: true });
+    const name = h('input', { type: 'text', maxlength: '60', value: t ? t.name : '', 'aria-label': 'Template name', placeholder: 'For example Certificate' });
+    // The buttons offer every question title from your forms; you can also type {{any field}} yourself.
+    const fields = [...new Set(S.forms.flatMap((f) => f.questions.map((q) => q.title)))];
+    const ed = designFields({ d: t || null, fields, logoURL: t ? '/api/pdf-templates/' + t.id + '/logo' : '', err });
+    const save = h('button', { class: 'btn pri', type: 'button' }, id ? 'Save changes' : 'Save template');
+    save.addEventListener('click', () => busy(save, 'Saving…', async () => {
+      err.hidden = true;
+      try {
+        await api(id ? '/api/pdf-templates/' + id : '/api/pdf-templates', { method: id ? 'PUT' : 'POST', body: { name: name.value, ...ed.values() } });
+        await done(id ? 'Template saved' : 'Template created');
+      } catch (e) { err.textContent = e.message; err.hidden = false; }
+    }));
+    return h('div', { class: 'stack' },
+      h('div', { class: 'head' }, h('div', {}, h('h1', { id: 'h-tpl' }, id ? 'Edit template' : 'New template'), h('p', { class: 'mut' }, 'Every {{field}} must match a question on each form that uses this template.')),
+        h('button', { class: 'btn', type: 'button', onclick: () => { tv.editing = null; drawTemplates(); } }, 'Back')),
+      h('section', { class: 'panel stack1' }, h('label', { class: 'f' }, 'Template name', name), ed.node, err, h('div', {}, save)));
   }
 
   // ---- PDF attachment from a PowerPoint file (filled in, then converted by LibreOffice on this computer) ----
@@ -675,7 +769,7 @@
   function formPanel(f) {
     const recip = h('select', { id: 'r' + f.id, 'aria-describedby': 'rh' + f.id },
       h('option', { value: '', disabled: true, selected: !f.recipientQuestionId }, 'Choose a question…'),
-      f.questions.map((q) => h('option', { value: q.id, selected: q.id === f.recipientQuestionId }, q.title)),
+      f.questions.map((q) => h('option', { value: q.id, title: q.title, selected: q.id === f.recipientQuestionId }, shorten(q.title))),
       h('option', { value: '__respondent__', selected: f.recipientQuestionId === '__respondent__' }, 'The email the form collected automatically'));
     const subject = h('input', { type: 'text', id: 's' + f.id, value: f.subject, maxlength: '200' });
     const body = h('textarea', { id: 'b' + f.id }, f.body);
@@ -688,8 +782,7 @@
     const refreshPreview = () => { pSub.textContent = 'Subject: ' + show(subject.value); pBody.textContent = show(body.value); };
     subject.addEventListener('input', refreshPreview); body.addEventListener('input', refreshPreview); refreshPreview();
 
-    const chips = f.questions.map((q) => h('button', { class: 'chip', type: 'button', onclick: () => {
-      insertAnswer(body, q.title); refreshPreview(); }, title: q.title }, q.title));
+    const chips = fieldChips(f.questions.map((q) => q.title), (t) => { insertAnswer(body, t); refreshPreview(); });
 
     const save = h('button', { class: 'btn pri' }, 'Save');
     save.addEventListener('click', () => busy(save, 'Saving…', async () => {
@@ -715,7 +808,7 @@
       h('label', { class: 'f' }, 'Which question holds the person’s email?', h('span', { class: 'help', id: 'rh' + f.id }, 'The reply goes only to this address. The form needs a question that asks for an email address, or “Collect email addresses” turned on in its settings.'), recip),
       h('label', { class: 'f' }, 'Subject', subject),
       h('label', { class: 'f' }, 'Message', h('span', { class: 'help' }, 'Use the buttons below to drop in a person’s answer.'), body),
-      h('div', { class: 'chips' }, h('span', { class: 'mut' }, 'Insert an answer:'), chips),
+      chips,
       err,
       h('div', {}, h('h3', {}, 'Preview'), preview),
       pdfSection(f),
@@ -769,19 +862,19 @@
   }
 
   function ruleRow(f, r, i, mark) {
-    const q = h('select', { 'aria-label': 'Question' }, f.questions.map((x) => h('option', { value: x.id, selected: x.id === r.questionId }, x.title)));
+    const q = h('select', { 'aria-label': 'Question' }, f.questions.map((x) => h('option', { value: x.id, title: x.title, selected: x.id === r.questionId }, shorten(x.title))));
     const op = h('select', { class: 'cond', 'aria-label': 'Condition' }, OPS.map(([v, l]) => h('option', { value: v, selected: v === r.op }, l)));
     const val = h('input', { type: 'text', 'aria-label': 'Answer', value: r.value, maxlength: '200', placeholder: 'For example Premium' });
     const sub = h('input', { type: 'text', value: r.subject, maxlength: '200', 'aria-label': 'Subject for this rule' });
     const body = h('textarea', { 'aria-label': 'Message for this rule' }, r.body);
     q.addEventListener('change', () => { r.questionId = q.value; mark(); }); op.addEventListener('change', () => { r.op = op.value; mark(); });
     val.addEventListener('input', () => { r.value = val.value; mark(); }); sub.addEventListener('input', () => { r.subject = sub.value; mark(); }); body.addEventListener('input', () => { r.body = body.value; mark(); });
-    const chips = f.questions.map((x) => h('button', { class: 'chip', type: 'button', onclick: () => { insertAnswer(body, x.title); r.body = body.value; mark(); }, title: x.title }, x.title));
+    const chips = fieldChips(f.questions.map((x) => x.title), (t) => { insertAnswer(body, t); r.body = body.value; mark(); });
     const move = (d) => () => { const j = i + d; if (j < 0 || j >= rd.list.length) return; [rd.list[i], rd.list[j]] = [rd.list[j], rd.list[i]]; mark(); drawRules(f); };
     return h('div', { class: 'rule' },
       h('div', { class: 'rline' }, h('span', { class: 'w' }, 'If'), q, op, val),
       h('details', {}, h('summary', {}, 'Email sent for this rule'),
-        h('div', {}, h('label', { class: 'f' }, 'Subject', sub), h('label', { class: 'f' }, 'Message', body), h('div', { class: 'chips' }, h('span', { class: 'mut' }, 'Insert an answer:'), chips))),
+        h('div', {}, h('label', { class: 'f' }, 'Subject', sub), h('label', { class: 'f' }, 'Message', body), chips)),
       h('div', { class: 'rtools' },
         h('button', { class: 'btn sm', disabled: i === 0, 'aria-label': 'Move rule ' + (i + 1) + ' up', onclick: move(-1) }, 'Move up'),
         h('button', { class: 'btn sm', disabled: i === rd.list.length - 1, 'aria-label': 'Move rule ' + (i + 1) + ' down', onclick: move(1) }, 'Move down'),
@@ -1036,7 +1129,7 @@
   }
 
   async function refresh() {
-    try { S = await api('/api/status'); sends = S.connected ? await api('/api/sends?limit=200') : []; }
+    try { S = await api('/api/status'); sends = S.connected ? await api('/api/sends?limit=200') : []; TEMPLATES = S.connected ? await api('/api/pdf-templates') : []; }
     catch (_) { return; }
     renderTop(); renderForms(); renderActivity(); renderRules(); showView(); renderSetup(); renderBadge(); if (view === 'health') loadHealth();
   }

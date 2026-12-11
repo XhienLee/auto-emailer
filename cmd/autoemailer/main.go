@@ -15,6 +15,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"syscall"
 	"time"
 
@@ -50,8 +51,13 @@ func main() {
 		}
 		dataDir = d
 	}
+	prefs := desktop.LoadPrefs(dataDir)
+	var prefsMu sync.Mutex
 	show := func(u string) {
-		if inBrowser {
+		prefsMu.Lock()
+		useBrowser := inBrowser || prefs.UseBrowser
+		prefsMu.Unlock()
+		if useBrowser {
 			desktop.OpenBrowser(u)
 		} else {
 			desktop.OpenWindow(dataDir, u)
@@ -84,6 +90,16 @@ func main() {
 				Open:        func() { show(u) },
 				OpenBrowser: func() { desktop.OpenBrowser(u) },
 				Quit:        stop,
+				UseBrowser:  prefs.UseBrowser,
+				SetUseBrowser: func(on bool) {
+					prefsMu.Lock()
+					prefs.UseBrowser = on
+					p := prefs
+					prefsMu.Unlock()
+					if err := desktop.SavePrefs(dataDir, p); err != nil {
+						log.Warn("could not save the window choice", "err", err)
+					}
+				},
 			}
 			if !t.Run(ctx) {
 				log.Info("no system tray here; running without one")
