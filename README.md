@@ -1,10 +1,16 @@
 <p align="center"><img src="docs/logo.svg" alt="autoemailer." width="360"></p>
 
-# Auto Emailer (Phase 1)
+# Auto Emailer
 
 A small program that runs on your own computer. When someone fills in your Google Form, it emails them a reply from your own Gmail address. Your responses and sent emails stay on your computer.
 
-Phase 1 covers: Google sign-in, adding a form, reading new responses, sending through Gmail, and an activity log with resend.
+What it does: Google sign-in, adding forms, checking for new responses every 30 seconds, sending replies through Gmail, an activity log with resend, rules for different answers, saved email and PDF templates, optional PDF attachments, and a tray icon so it can stay running in the background.
+
+It is a desktop app with a web page for its screen. The page is served only on your own computer (`127.0.0.1`), and it opens in its own window.
+
+## Download
+
+Tagged releases include ready-to-run builds for Windows (`.zip`), Linux and macOS (`.tar.gz`, Intel and Apple silicon), with a `SHA256SUMS.txt` to check them. The builds are not code-signed, so Windows SmartScreen and macOS Gatekeeper will warn the first time: choose **More info → Run anyway** on Windows, or right-click → **Open** on macOS. Prefer to build it yourself? See below.
 
 ## What you need
 
@@ -14,6 +20,16 @@ Phase 1 covers: Google sign-in, adding a form, reading new responses, sending th
 
 ## 1. Build and test
 
+To build for Windows, Linux and macOS in one go (no C compiler needed; it works from any of them, including WSL):
+
+```
+scripts/build.sh              # everything, into dist/
+scripts/build.sh windows      # or: linux, mac
+VERSION=v1.0.0 scripts/build.sh
+```
+
+Or build just for this computer:
+
 ```
 go mod tidy          # downloads dependencies and writes go.sum
 go vet ./...
@@ -21,11 +37,13 @@ go test ./...
 go build -o autoemailer ./cmd/autoemailer
 ```
 
-On Windows build with the `.exe` name instead:
+To build the Windows version from WSL or Linux, without a console window behind the app:
 
 ```
-go build -o autoemailer.exe ./cmd/autoemailer
+GOOS=windows GOARCH=amd64 go build -ldflags "-H=windowsgui" -o autoemailer.exe ./cmd/autoemailer
 ```
+
+Quit a running copy (tray icon → Quit) before rebuilding, because Windows will not overwrite a program that is running.
 
 `go test` needs no internet and no Google account. It checks the template escaping, email header safety, recipient checks, the send queue, retries, the Google reply parsing (against fake servers) and the local-server security guard.
 
@@ -63,7 +81,7 @@ export AUTOEMAILER_GOOGLE_CLIENT_SECRET="your-secret"
 ./autoemailer
 ```
 
-Your browser opens on a local page. Keep the terminal window open: closing it stops the app. If the browser does not open, copy the `Open:` address printed in the terminal.
+The app opens in its own window and puts an icon in the system tray. Closing the window leaves it running, so replies keep going out; choose **Quit** from the tray icon to stop it. If you started it from a terminal, closing the terminal stops it too. The address it is using is printed as `Open:`, and it works in any browser.
 
 To bake the credentials into the build instead of using environment variables:
 ```
@@ -74,7 +92,7 @@ go build -ldflags "-X autoemailer/internal/config.DefaultClientID=YOUR_ID -X aut
 
 1. Click **Sign in with Google**. A new tab opens. Tick **every** permission box, approve, and close the tab.
 2. Open your form in Google Forms for editing and copy the address from the browser (it contains `/edit`). Paste it under **Add your first form**. Public "fill in" links do not work: Google gives them a different id.
-3. Choose the question that holds the email address, write the subject and message, and use the buttons to drop in answers.
+3. Choose the question that holds the email address, write the subject and message, and use the **Insert a field** buttons to drop in answers. You can also start from a saved email (see Templates).
 4. Press **Save**, then **Send test to me**. The test goes only to your own address.
 5. Fill in your own form. Within about 30 seconds (or press **Check for new responses now**) the reply is sent and appears under Activity.
 
@@ -91,7 +109,11 @@ Only responses submitted after you add the form are emailed. Older ones are neve
 
 ```
 autoemailer --data-dir D:\mail-data     # keep data somewhere else
-autoemailer --no-browser                # print the address, do not open the browser
+autoemailer --poll 60                   # check Google every 60 seconds (default 30, minimum 10)
+autoemailer --browser                   # open in your normal browser, not the app window
+autoemailer --no-browser                # print the address, open nothing
+autoemailer --no-tray                   # no tray icon
+autoemailer --version
 ```
 
 ## Troubleshooting
@@ -117,7 +139,8 @@ Bricolage Grotesque and Figtree (SIL Open Font License 1.1, from Google Fonts) a
 - **Forms**: each form's main email.
 - **Rules**: send a different email depending on an answer ("If Plan is Premium, send the VIP email"). Rules run top to bottom and the first match wins. Anyone who matches none gets the form's main email.
 - **Health**: four self-checks (Google sign-in, reading your form, sending email, saved data) with 90-day uptime bars, recent problems, and optional email alerts. A check is marked down only after several failures in a row.
-- **PDF attachment** (on each form): every reply can carry a PDF with the person's answers filled in. Pick one of three ways to make it. See "PDF attachments" below.
+- **Templates**: saved emails and saved PDF designs to reuse on any form. See "Templates" below.
+- **PDF attachment** (on each form): every reply can carry a PDF with the person's answers filled in. Pick one of four ways to make it. See "PDF attachments" below.
 - **Plugins** (for developers): small scripts in a sandbox. See below.
 
 ## Plugins
@@ -145,9 +168,19 @@ What keeps this safe:
 - Nothing runs until you read the code and approve it. Approval is tied to the code's SHA-256 fingerprint, so any edit removes it.
 - A plugin can still use up memory, and you are trusting whatever code you approve to see the answers you gave it permission to read.
 
+## Templates
+
+The **Templates** page has two tabs. Anywhere you see `{{Name}}`, the person's answer for that question is put in when the email or PDF is made.
+
+### Emails
+Write a subject and message once, then on any form press **Start from a saved email** (above the subject) to copy it in. Or write an email on a form and press **Save as template**. Applying a template copies the text, so editing a template later does not change forms that already used it. If a template mentions a field the form has no question for, it is refused with a message instead of being applied.
+
+### PDFs
+See "PDF templates" below. They are separate from a form's own design, a PowerPoint file and Google Slides.
+
 ## PDF attachments
 
-On each form, "PDF attachment" lets every reply carry a PDF with that person's answers filled in. There is one PDF setting per form: choose a card, fill it in, and turn on "Attach a PDF to each reply". **Design it here** is chosen first. Switching cards never loses what you set up on another card; only the card you turn on is used. Anywhere you type `{{Name}}` (any question's title) the person's answer goes in, including in the file name. "Send test to me" sends a real PDF to your own address.
+On each form, "PDF attachment" lets every reply carry a PDF with that person's answers filled in. There is one PDF setting per form (four ways to make it: design it here, a saved template, a PowerPoint file, or Google Slides): choose a card, fill it in, and turn on "Attach a PDF to each reply". **Design it here** is chosen first. Switching cards never loses what you set up on another card; only the card you turn on is used. Anywhere you type `{{Name}}` (any question's title) the person's answer goes in, including in the file name. "Send test to me" sends a real PDF to your own address.
 
 If the PDF cannot be made, the email is **not** sent without it. It is marked failed in Activity so you can Resend it.
 
@@ -183,7 +216,18 @@ Design the page in Google Slides, in your own Google Drive.
 
 ## PDF templates
 
-The **Templates** page keeps PDF designs you make once (name, file name, title, text, colour, logo). On any form, under PDF attachment, choose **From a saved template** and pick one. This is separate from a form's own design, a PowerPoint file and Google Slides. Every `{{field}}` in a template must be a question on the form that uses it, and the app checks this when you pick it and when you edit it. A template that forms are using cannot be deleted.
+The **Templates → PDFs** tab keeps PDF designs you make once (name, file name, title, text, colour, logo). On any form, under PDF attachment, choose **From a saved template** and pick one. This is separate from a form's own design, a PowerPoint file and Google Slides. Every `{{field}}` in a template must be a question on the form that uses it, and the app checks this when you pick it and when you edit it. A template that forms are using cannot be deleted.
+
+## Releasing
+
+Push a version tag and GitHub builds and publishes the downloads:
+
+```
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+`.github/workflows/release.yml` runs the tests, runs `scripts/build.sh` and attaches the Windows, Linux and macOS files plus checksums to a new GitHub release. Nothing is built or published until a tag is pushed.
 
 ## Trying it out
 
@@ -207,7 +251,9 @@ AUTOEMAILER_FAKE_GOOGLE=http://127.0.0.1:PORT go run ./cmd/autoemailer
 
 This test mode only accepts a 127.0.0.1 address and keeps the sign-in in memory, so it can never reach Google or your keychain.
 
-GitHub Actions (`.github/workflows/ci.yml`) runs both, plus a Windows build, on every push.
+`cmd/autoemailer/e2e_pdf_test.go` checks real PDFs (a form's own design and saved templates) with Chrome or Edge, and skips itself where there is none. The PowerPoint (LibreOffice) and Google Slides options are not covered by automatic tests: try them once by hand.
+
+GitHub Actions (`.github/workflows/ci.yml`) runs the unit tests, the browser smoke test and a Windows build on every push.
 
 ## License
 

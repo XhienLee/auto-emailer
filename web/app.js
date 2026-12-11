@@ -14,6 +14,33 @@
   }
   // Long question titles (a whole consent paragraph, say) would stretch menus and buttons; show the start only.
   const shorten = (t, n = 80) => (t.length > n ? t.slice(0, n - 1).trimEnd() + '…' : t);
+  // "Start from a saved email" + "Save as template", shown above the subject. Applying a template copies its
+  // text into the boxes; it refuses if the template mentions a field this form does not have.
+  function emailTemplatePicker(f, subject, body) {
+    const known = new Set(f.questions.map((q) => q.title.toLowerCase()));
+    const pick = h('select', { class: 'tplpick', 'aria-label': 'Start from a saved email' },
+      h('option', { value: '' }, EMAIL_TEMPLATES.length ? 'Start from a saved email…' : 'No saved emails yet'),
+      EMAIL_TEMPLATES.map((t) => h('option', { value: String(t.id) }, t.name)));
+    pick.disabled = !EMAIL_TEMPLATES.length;
+    const note = h('p', { class: 'err', role: 'alert', hidden: true });
+    pick.addEventListener('change', () => {
+      const t = EMAIL_TEMPLATES.find((x) => String(x.id) === pick.value); pick.value = ''; if (!t) return;
+      const bad = [...new Set([...t.subject.matchAll(TOKEN_RE), ...t.body.matchAll(TOKEN_RE)].map((m) => m[1].trim()).filter((n) => !known.has(n.toLowerCase())))];
+      if (bad.length) { note.textContent = '“' + t.name + '” uses ' + bad.map((n) => '{{' + n + '}}').join(', ') + ', which ' + (bad.length > 1 ? 'are not questions' : 'is not a question') + ' on this form. Edit the template or write the email here.'; note.hidden = false; return; }
+      note.hidden = true;
+      subject.value = t.subject; body.value = t.body;
+      subject.dispatchEvent(new Event('input')); body.dispatchEvent(new Event('input'));
+      toast('Filled in from “' + t.name + '”');
+    });
+    const save = h('button', { class: 'btn sm', type: 'button' }, 'Save as template');
+    save.addEventListener('click', () => busy(save, 'Saving…', async () => {
+      const name = (window.prompt('Name for this saved email:', '') || '').trim(); if (!name) return;
+      try { await api('/api/email-templates', { method: 'POST', body: { name, subject: subject.value, body: body.value } }); formsKey = ''; await refresh(); toast('Saved as “' + name + '”. Find it on the Templates page.'); }
+      catch (e) { note.textContent = e.message; note.hidden = false; }
+    }));
+    return h('div', { class: 'stack1' }, h('div', { class: 'row' }, pick, save), note);
+  }
+
   // The "Insert a field" row: one button per question. Clicking drops {{question}} into the text.
   function fieldChips(titles, onPick) {
     return h('div', { class: 'fields' },
@@ -32,7 +59,7 @@
     return e;
   }
 
-  let S = null, sends = [], filter = 'all', formsKey = '', view = null, TEMPLATES = [];
+  let S = null, sends = [], filter = 'all', formsKey = '', view = null, TEMPLATES = [], EMAIL_TEMPLATES = [];
   let fixing = { id: null, value: '' }; // the Activity row whose address is being corrected
   const wz = { step: 0, formId: null, subject: null, body: null, recipient: null, key: '' };
   const THEME = 'ae-theme';
@@ -269,6 +296,7 @@
       h('h2', {}, 'Write the email'),
       h('div', { class: 'two' },
         h('div', { class: 'stack1' },
+          emailTemplatePicker(f, subject, body),
           h('label', { class: 'f' }, 'Subject', h('span', { class: 'help' }, 'Use the buttons below to drop in a person’s answer.'), subject),
           h('label', { class: 'f' }, 'Message', body),
           chips),
@@ -302,7 +330,7 @@
 
   function renderForms() {
     const box = $('#forms'); if (!S.connected) return;
-    const key = JSON.stringify([S.developer, S.pluginCount, S.pdfBrowser, S.office, S.officeFetch, S.officeOwn, S.driveFile, S.driveFull, S.credsLocked, TEMPLATES.map((t) => [t.id, t.name]), S.forms.map((f) => [f.id, f.recipientQuestionId, f.paused, f.subject, f.body, f.pdf])]);
+    const key = JSON.stringify([S.developer, S.pluginCount, S.pdfBrowser, S.office, S.officeFetch, S.officeOwn, S.driveFile, S.driveFull, S.credsLocked, TEMPLATES.map((t) => [t.id, t.name]), EMAIL_TEMPLATES.map((t) => [t.id, t.name]), S.forms.map((f) => [f.id, f.recipientQuestionId, f.paused, f.subject, f.body, f.pdf])]);
     if (key === formsKey) return; // do not rebuild while someone is typing
     formsKey = key;
     box.replaceChildren(
@@ -439,7 +467,7 @@
         formsKey = ''; await refresh(); toast(on.checked ? 'PDF attachment is on' : 'Template chosen');
       } catch (e) { err.textContent = e.message; err.hidden = false; }
     }));
-    const go = h('button', { class: 'btn', type: 'button', onclick: () => { view = 'templates'; showView(); loadTemplates(); } }, 'Open the Templates page');
+    const go = h('button', { class: 'btn', type: 'button', onclick: () => { tv.tab = 'pdf'; tv.editing = null; view = 'templates'; showView(); loadTemplates(); } }, 'Open the Templates page');
     return h('div', { class: 'stack1' },
       !S.pdfBrowser ? h('div', { class: 'banner', role: 'status' }, 'Making PDFs needs Google Chrome or Microsoft Edge on this computer, and none was found. Install one and reload this page.') : null,
       h('p', { class: 'mut' }, 'Templates are designs you make once on the Templates page and reuse on any form. Every field in the template must be a question on this form.'),
@@ -491,17 +519,18 @@
 
 
   // ---- Templates page: PDF designs made once, used by any form ----
-  const tv = { editing: null /* null = list, 0 = new, id = editing */ };
+  const tv = { tab: 'email', editing: null /* null = list, 0 = new, id = editing */ };
 
   async function loadTemplates() {
-    try { TEMPLATES = await api('/api/pdf-templates'); } catch (_) { return; }
+    try { TEMPLATES = await api('/api/pdf-templates'); EMAIL_TEMPLATES = await api('/api/email-templates'); } catch (_) { return; }
     drawTemplates();
   }
 
   function drawTemplates() {
     const box = $('#templates'); if (!S || !S.connected) return;
     const done = async (msg) => { tv.editing = null; formsKey = ''; await loadTemplates(); await refresh(); if (msg) toast(msg); };
-    if (tv.editing !== null) { box.replaceChildren(templateForm(tv.editing, done)); return; }
+    if (tv.editing !== null) { box.replaceChildren(tv.tab === 'email' ? emailTemplateForm(tv.editing, done) : templateForm(tv.editing, done)); return; }
+    if (tv.tab === 'email') { drawEmailTemplates(box, done); return; }
     const rows = TEMPLATES.map((t) => {
       const del = h('button', { class: 'btn sm danger', type: 'button', disabled: t.uses > 0, title: t.uses ? 'Forms still use it' : '' }, 'Delete');
       del.addEventListener('click', () => busy(del, 'Deleting…', async () => {
@@ -514,8 +543,58 @@
     });
     box.replaceChildren(
       h('div', { class: 'head' }, h('div', {}, h('h1', { id: 'h-tpl' }, 'Templates'), h('p', { class: 'mut' }, 'Design a PDF once, then pick it on any form under PDF attachment.')),
-        h('button', { class: 'btn pri', onclick: () => { tv.editing = 0; drawTemplates(); } }, 'New template')),
+        h('button', { class: 'btn pri', onclick: () => { tv.editing = 0; drawTemplates(); } }, 'New PDF template')),
+      tplTabs(),
       h('div', { class: 'stack' }, rows.length ? rows : h('section', { class: 'panel' }, h('p', { class: 'mut' }, 'No templates yet. Press New template to make your first one.'))));
+  }
+
+
+  function tplTabs() {
+    const tab = (key, label) => h('button', { class: 'btn' + (tv.tab === key ? ' pri' : ''), type: 'button', 'aria-pressed': String(tv.tab === key), onclick: () => { tv.tab = key; tv.editing = null; drawTemplates(); } }, label);
+    return h('div', { class: 'row tabs', role: 'group', 'aria-label': 'Kind of template' }, tab('email', 'Emails'), tab('pdf', 'PDFs'));
+  }
+
+  function drawEmailTemplates(box, done) {
+    const rows = EMAIL_TEMPLATES.map((t) => {
+      const del = h('button', { class: 'btn sm danger', type: 'button' }, 'Delete');
+      del.addEventListener('click', () => busy(del, 'Deleting…', async () => {
+        if (!confirm('Delete the saved email “' + t.name + '”? Forms that already used it keep their text.')) return;
+        try { await api('/api/email-templates/' + t.id, { method: 'DELETE' }); await done('Template deleted'); } catch (e) { toast(e.message); }
+      }));
+      return h('div', { class: 'panel trow' },
+        h('div', {}, h('b', {}, t.name), h('div', { class: 'mut' }, 'Subject: ', shorten(t.subject, 70))),
+        h('div', { class: 'row' }, h('button', { class: 'btn sm', type: 'button', onclick: () => { tv.editing = t.id; drawTemplates(); } }, 'Edit'), del));
+    });
+    box.replaceChildren(
+      h('div', { class: 'head' }, h('div', {}, h('h1', { id: 'h-tpl' }, 'Templates'), h('p', { class: 'mut' }, 'Write an email once, then start from it on any form. It is copied, so changing a template later does not change forms that already used it.')),
+        h('button', { class: 'btn pri', onclick: () => { tv.editing = 0; drawTemplates(); } }, 'New email template')),
+      tplTabs(),
+      h('div', { class: 'stack' }, rows.length ? rows : h('section', { class: 'panel' }, h('p', { class: 'mut' }, 'No saved emails yet. Press New email template, or use Save as template while writing a form’s email.'))));
+  }
+
+  function emailTemplateForm(id, done) {
+    const t = id ? EMAIL_TEMPLATES.find((x) => x.id === id) : null;
+    const err = h('p', { class: 'err', role: 'alert', hidden: true });
+    const name = h('input', { type: 'text', maxlength: '60', value: t ? t.name : '', 'aria-label': 'Template name', placeholder: 'For example Thank you' });
+    const subject = h('input', { type: 'text', maxlength: '200', value: t ? t.subject : '', 'aria-label': 'Subject' });
+    const body = h('textarea', { 'aria-label': 'Message' }, t ? t.body : '');
+    const fields = [...new Set(S.forms.flatMap((f) => f.questions.map((q) => q.title)))];
+    const chips = fieldChips(fields, (q) => insertAnswer(body, q));
+    const save = h('button', { class: 'btn pri', type: 'button' }, id ? 'Save changes' : 'Save template');
+    save.addEventListener('click', () => busy(save, 'Saving…', async () => {
+      err.hidden = true;
+      try {
+        await api(id ? '/api/email-templates/' + id : '/api/email-templates', { method: id ? 'PUT' : 'POST', body: { name: name.value, subject: subject.value, body: body.value } });
+        await done(id ? 'Template saved' : 'Template created');
+      } catch (e) { err.textContent = e.message; err.hidden = false; }
+    }));
+    return h('div', { class: 'stack' },
+      h('div', { class: 'head' }, h('div', {}, h('h1', { id: 'h-tpl' }, id ? 'Edit email template' : 'New email template'), h('p', { class: 'mut' }, 'When you use it on a form, every {{field}} must match a question on that form.')),
+        h('button', { class: 'btn', type: 'button', onclick: () => { tv.editing = null; drawTemplates(); } }, 'Back')),
+      h('section', { class: 'panel stack1' },
+        h('label', { class: 'f' }, 'Template name', name), h('label', { class: 'f' }, 'Subject', subject), h('label', { class: 'f' }, 'Message', body),
+        fields.length ? chips : h('p', { class: 'mut' }, 'Add a form first to get buttons for its questions. You can also type {{Name}} yourself.'),
+        err, h('div', {}, save)));
   }
 
   function templateForm(id, done) {
@@ -806,6 +885,7 @@
       h('div', { class: 'row split' }, h('h2', {}, f.title), h('label', { class: 'sw' }, 'Auto-reply on', on)),
       f.lastError ? h('p', { class: 'err', role: 'alert' }, 'Last check failed: ' + f.lastError) : null,
       h('label', { class: 'f' }, 'Which question holds the person’s email?', h('span', { class: 'help', id: 'rh' + f.id }, 'The reply goes only to this address. The form needs a question that asks for an email address, or “Collect email addresses” turned on in its settings.'), recip),
+      emailTemplatePicker(f, subject, body),
       h('label', { class: 'f' }, 'Subject', subject),
       h('label', { class: 'f' }, 'Message', h('span', { class: 'help' }, 'Use the buttons below to drop in a person’s answer.'), body),
       chips,
@@ -1129,7 +1209,7 @@
   }
 
   async function refresh() {
-    try { S = await api('/api/status'); sends = S.connected ? await api('/api/sends?limit=200') : []; TEMPLATES = S.connected ? await api('/api/pdf-templates') : []; }
+    try { S = await api('/api/status'); sends = S.connected ? await api('/api/sends?limit=200') : []; TEMPLATES = S.connected ? await api('/api/pdf-templates') : []; EMAIL_TEMPLATES = S.connected ? await api('/api/email-templates') : []; }
     catch (_) { return; }
     renderTop(); renderForms(); renderActivity(); renderRules(); showView(); renderSetup(); renderBadge(); if (view === 'health') loadHealth();
   }

@@ -29,6 +29,9 @@ import (
 	"autoemailer/web"
 )
 
+// version is set at build time: -ldflags "-X main.version=v1.2.3".
+var version = "dev"
+
 func main() {
 	var dataDir string
 	var noBrowser, noTray, inBrowser bool
@@ -36,8 +39,13 @@ func main() {
 	flag.BoolVar(&noBrowser, "no-browser", false, "do not open a window; just print the address")
 	flag.BoolVar(&noTray, "no-tray", false, "do not show a tray icon")
 	flag.BoolVar(&inBrowser, "browser", false, "open in your web browser instead of the app window")
+	showVersion := flag.Bool("version", false, "print the version and exit")
 	pollSecs := flag.Int("poll", 30, "how often, in seconds, to ask Google for new responses (10 or more)")
 	flag.Parse()
+	if *showVersion {
+		fmt.Println("Auto Emailer", version)
+		return
+	}
 	if *pollSecs < 10 {
 		*pollSecs = 10 // faster than this gains nothing and risks Google's rate limits
 	}

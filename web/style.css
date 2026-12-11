@@ -191,3 +191,5 @@ textarea.code{width:100%;min-height:150px;max-height:none;resize:vertical;white-
 .credsteps{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:10px}
 .credsteps code{font-size:.9em}
 .credsteps a{color:var(--ac);text-decoration:underline}
+.tabs{margin-bottom:16px}
+.tplpick{flex:1 1 220px}
