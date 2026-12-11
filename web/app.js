@@ -7,6 +7,11 @@
 
   const $ = (s) => document.querySelector(s);
   // Builds DOM with textContent only, never innerHTML, so answers or form titles can never run as script.
+  // Drops {{question}} at the cursor, with a space before it when it would otherwise touch the previous word or token.
+  function insertAnswer(ta, title) {
+    const i = ta.selectionStart, prev = i > 0 ? ta.value[i - 1] : '';
+    ta.setRangeText((prev && !/\s/.test(prev) ? ' ' : '') + '{{' + title + '}}', i, ta.selectionEnd, 'end'); ta.focus();
+  }
   function h(tag, props, ...kids) {
     const e = document.createElement(tag);
     for (const [k, v] of Object.entries(props || {})) {
@@ -243,7 +248,7 @@
     const refreshPreview = () => { wz.subject = subject.value; wz.body = body.value; pSub.replaceChildren('Subject: ', h('b', {}, prev(subject.value))); pBody.replaceChildren(...prev(body.value)); };
     subject.addEventListener('input', refreshPreview); body.addEventListener('input', refreshPreview); refreshPreview();
     const chips = f.questions.map((q) => h('button', { class: 'chip', type: 'button', onclick: () => {
-      body.setRangeText('{{' + q.title + '}}', body.selectionStart, body.selectionEnd, 'end'); body.focus(); refreshPreview(); } }, q.title));
+      insertAnswer(body, q.title); refreshPreview(); }, title: q.title }, q.title));
     const err = h('p', { class: 'err', role: 'alert', hidden: true });
     const next = h('button', { class: 'btn pri' }, 'Continue');
     next.addEventListener('click', () => busy(next, 'Saving…', async () => {
@@ -372,7 +377,7 @@
       const rd = new FileReader(); rd.onload = () => { st.logo = String(rd.result); st.removeLogo = false; refreshPreview(); }; rd.readAsDataURL(file);
     });
     const noLogo = h('button', { class: 'btn sm', type: 'button', onclick: () => { st.logo = null; st.removeLogo = true; logoIn.value = ''; refreshPreview(); } }, 'Remove logo');
-    const chips = f.questions.map((q) => h('button', { class: 'chip', type: 'button', onclick: () => { body.setRangeText('{{' + q.title + '}}', body.selectionStart, body.selectionEnd, 'end'); body.focus(); refreshPreview(); } }, q.title));
+    const chips = f.questions.map((q) => h('button', { class: 'chip', type: 'button', onclick: () => { insertAnswer(body, q.title); refreshPreview(); }, title: q.title }, q.title));
 
     const save = h('button', { class: 'btn', type: 'button' }, 'Save PDF settings');
     save.addEventListener('click', () => busy(save, 'Saving…', async () => {
@@ -684,7 +689,7 @@
     subject.addEventListener('input', refreshPreview); body.addEventListener('input', refreshPreview); refreshPreview();
 
     const chips = f.questions.map((q) => h('button', { class: 'chip', type: 'button', onclick: () => {
-      const t = '{{' + q.title + '}}'; body.setRangeText(t, body.selectionStart, body.selectionEnd, 'end'); body.focus(); refreshPreview(); } }, q.title));
+      insertAnswer(body, q.title); refreshPreview(); }, title: q.title }, q.title));
 
     const save = h('button', { class: 'btn pri' }, 'Save');
     save.addEventListener('click', () => busy(save, 'Saving…', async () => {
@@ -771,7 +776,7 @@
     const body = h('textarea', { 'aria-label': 'Message for this rule' }, r.body);
     q.addEventListener('change', () => { r.questionId = q.value; mark(); }); op.addEventListener('change', () => { r.op = op.value; mark(); });
     val.addEventListener('input', () => { r.value = val.value; mark(); }); sub.addEventListener('input', () => { r.subject = sub.value; mark(); }); body.addEventListener('input', () => { r.body = body.value; mark(); });
-    const chips = f.questions.map((x) => h('button', { class: 'chip', type: 'button', onclick: () => { body.setRangeText('{{' + x.title + '}}', body.selectionStart, body.selectionEnd, 'end'); body.focus(); r.body = body.value; mark(); } }, x.title));
+    const chips = f.questions.map((x) => h('button', { class: 'chip', type: 'button', onclick: () => { insertAnswer(body, x.title); r.body = body.value; mark(); }, title: x.title }, x.title));
     const move = (d) => () => { const j = i + d; if (j < 0 || j >= rd.list.length) return; [rd.list[i], rd.list[j]] = [rd.list[j], rd.list[i]]; mark(); drawRules(f); };
     return h('div', { class: 'rule' },
       h('div', { class: 'rline' }, h('span', { class: 'w' }, 'If'), q, op, val),
