@@ -25,6 +25,9 @@ const (
 // RequiredScopes are the only permissions the app asks for.
 var RequiredScopes = []string{ScopeGmailSend, ScopeFormsBody, ScopeFormsResp}
 
+// authEndpoint is Google's sign-in and token address; tests swap it with UseFake.
+var authEndpoint = googleoauth.Endpoint
+
 var (
 	userinfoURL = "https://openidconnect.googleapis.com/v1/userinfo"
 	revokeURL   = "https://oauth2.googleapis.com/revoke"
@@ -44,7 +47,7 @@ func NewAuth(clientID, clientSecret, redirectURL string) *Auth {
 	return &Auth{cfg: &oauth2.Config{
 		ClientID:     clientID,
 		ClientSecret: clientSecret,
-		Endpoint:     googleoauth.Endpoint,
+		Endpoint:     authEndpoint,
 		RedirectURL:  redirectURL,
 		Scopes:       append([]string{"openid", "email"}, RequiredScopes...),
 	}}

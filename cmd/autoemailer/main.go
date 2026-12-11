@@ -35,7 +35,11 @@ func main() {
 	flag.BoolVar(&noBrowser, "no-browser", false, "do not open a window; just print the address")
 	flag.BoolVar(&noTray, "no-tray", false, "do not show a tray icon")
 	flag.BoolVar(&inBrowser, "browser", false, "open in your web browser instead of the app window")
+	pollSecs := flag.Int("poll", 30, "how often, in seconds, to ask Google for new responses (10 or more)")
 	flag.Parse()
+	if *pollSecs < 10 {
+		*pollSecs = 10 // faster than this gains nothing and risks Google's rate limits
+	}
 
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	if dataDir == "" {
@@ -66,7 +70,7 @@ func main() {
 	defer stop()
 	ready := make(chan string, 1)
 	done := make(chan error, 1)
-	go func() { done <- run(ctx, stop, log, dataDir, ready) }()
+	go func() { done <- run(ctx, stop, log, dataDir, time.Duration(*pollSecs)*time.Second, ready) }()
 
 	select {
 	case u := <-ready:
@@ -109,8 +113,20 @@ func trayIcon() []byte {
 }
 
 // run starts everything and blocks until ctx ends. It sends the app address on ready once it is serving.
-func run(ctx context.Context, stop context.CancelFunc, log *slog.Logger, dataDir string, ready chan<- string) error {
+func run(ctx context.Context, stop context.CancelFunc, log *slog.Logger, dataDir string, pollEvery time.Duration, ready chan<- string) error {
 	cfg := &config.Config{DataDir: dataDir}
+	// Test mode: talk to a fake Google on this computer, with a throw-away in-memory vault.
+	if base := os.Getenv("AUTOEMAILER_FAKE_GOOGLE"); base != "" {
+		if err := google.UseFake(base); err != nil {
+			return err
+		}
+		vault.UseMemory()
+		if os.Getenv("AUTOEMAILER_GOOGLE_CLIENT_ID") == "" {
+			os.Setenv("AUTOEMAILER_GOOGLE_CLIENT_ID", "fake-client-id")
+			os.Setenv("AUTOEMAILER_GOOGLE_CLIENT_SECRET", "fake-client-secret")
+		}
+		log.Warn("TEST MODE: using a fake Google at " + base + ". Nothing is real; nothing is saved to your keychain.")
+	}
 	if err := cfg.Prepare(); err != nil {
 		return err
 	}
@@ -154,7 +170,7 @@ func run(ctx context.Context, stop context.CancelFunc, log *slog.Logger, dataDir
 	}
 
 	worker := engine.NewWorker(st, sess, cfg.DataDir, log)
-	poller := engine.NewPoller(st, sess, log, 2*time.Minute)
+	poller := engine.NewPoller(st, sess, log, pollEvery)
 	poller.OnNew = worker.Notify
 	mon := engine.NewMonitor(st, sess, log)
 	worker.Mon, poller.Mon = mon, mon

@@ -76,7 +76,7 @@ go build -ldflags "-X autoemailer/internal/config.DefaultClientID=YOUR_ID -X aut
 2. Open your form in Google Forms for editing and copy the address from the browser (it contains `/edit`). Paste it under **Add your first form**. Public "fill in" links do not work: Google gives them a different id.
 3. Choose the question that holds the email address, write the subject and message, and use the buttons to drop in answers.
 4. Press **Save**, then **Send test to me**. The test goes only to your own address.
-5. Fill in your own form. Within about 2 minutes (or press **Check for new responses now**) the reply is sent and appears under Activity.
+5. Fill in your own form. Within about 30 seconds (or press **Check for new responses now**) the reply is sent and appears under Activity.
 
 Only responses submitted after you add the form are emailed. Older ones are never touched.
 
@@ -190,6 +190,17 @@ Design the page in Google Slides, in your own Google Drive.
 go vet ./... && go test -race ./...      # unit tests
 node scripts/smoke.js ./autoemailer      # opens the real UI in a headless browser, fails on any error
 ```
+
+`cmd/autoemailer/e2e_test.go` runs the real app against a fake Google (`internal/fakegoogle`): sign in, add a form, receive a response, check the reply email, disconnect. No internet, account or real email is involved. Drive and Slides are not imitated.
+
+To try the app by hand with no Google account:
+
+```
+go run ./cmd/fakegoogle                                   # prints an address and a sample form id
+AUTOEMAILER_FAKE_GOOGLE=http://127.0.0.1:PORT go run ./cmd/autoemailer
+```
+
+This test mode only accepts a 127.0.0.1 address and keeps the sign-in in memory, so it can never reach Google or your keychain.
 
 GitHub Actions (`.github/workflows/ci.yml`) runs both, plus a Windows build, on every push.
 
