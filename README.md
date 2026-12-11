@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/logo.svg" alt="autoemailer." width="360"></p>
+
 # Auto Emailer (Phase 1)
 
 A small program that runs on your own computer. When someone fills in your Google Form, it emails them a reply from your own Gmail address. Your responses and sent emails stay on your computer.
@@ -173,3 +175,7 @@ Design the page in Google Slides, in your own Google Drive.
 - For each reply the app copies your template, fills in the answers, saves a PDF, and deletes the copy. Your template is never changed.
 - Answers do go to Google for this option (it is where the copy is made), which is the trade-off against the two options above.
 - **Advanced (turn on "Show developer features"):** use a deck you already have by pasting its link. This needs full Drive access, which Google treats as sensitive. It works for your own use, but if you share one app build with other people, Google will want to review it first.
+
+## License
+
+GNU Affero General Public License v3.0. See [LICENSE](LICENSE).
